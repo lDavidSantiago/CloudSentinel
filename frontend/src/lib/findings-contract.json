@@ -1,0 +1,9 @@
+{
+  "_comment": "Keys of the findings Lambda GET response. Checked by tests/test_findings.py (backend) and src/lib/findings-view.test.ts (frontend fixtures).",
+  "response": ["findings", "pending_actions", "score", "stats"],
+  "stats": ["ai_calls", "by_severity", "by_status", "honeypot", "monthly_cost_open", "pending_actions"],
+  "stats.ai_calls": ["limit", "today"],
+  "stats.by_severity": ["cost", "critical", "high", "low", "medium"],
+  "stats.by_status": ["blocked", "fixed", "open", "pending"],
+  "stats.honeypot": ["ai_calls", "events", "incidents", "suspicious"]
+}

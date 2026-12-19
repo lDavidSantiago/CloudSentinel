@@ -19,7 +19,7 @@ iam/                    # one JSON policy per Lambda: <lambda>-policy.json
 ssm/
   Guardian-ReadOnlyChecks.yaml
 frontend/
-  index.html
+  src/                  # React app: components/, lib/ (api types, findings view helpers, fixtures, stream parser)
 tests/                  # pytest, one file per Lambda: test_<lambda>.py
 ```
 

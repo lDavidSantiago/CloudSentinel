@@ -20,7 +20,7 @@ inclusion: always
 - **Honeypot:** EC2 with Cowrie in Docker; the JSON logs go to the CloudWatch log group `honeypot-cowrie`.
 - **Server access for the agent:** SSM Run Command, **only** with the `Guardian-ReadOnlyChecks` document.
 - **Scheduling:** EventBridge Scheduler runs `collector` every 2 minutes.
-- **Frontend:** a single `frontend/index.html` with plain JavaScript (no frameworks or build). Hosted on Amplify Hosting.
+- **Frontend:** React + Vite + Tailwind + shadcn/ui in `frontend/`. `npm run build` outputs static files in `frontend/dist`. URLs and the secret come from `VITE_*` variables (see `frontend/.env.example`); the secret is sent as `x-guardian-secret`. The types in `frontend/src/lib/api.ts` mirror the Lambda responses, and `frontend/src/lib/findings-contract.json` is checked by both the pytest and the frontend tests. Never render attacker data as HTML (no `dangerouslySetInnerHTML`).
 - **Tests:** pytest, with `moto` to mock AWS when needed.
 
 ## Finding format (contract between everyone)

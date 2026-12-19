@@ -7,6 +7,7 @@ import pytest
 from moto import mock_aws
 
 from conftest import (
+    ROOT,
     assert_policy_file_matches,
     assert_role_follows_security_rules,
     load_handler,
@@ -284,6 +285,17 @@ class TestHandlerHttp:
         assert "Access-Control-Allow-Origin" not in response["headers"]
         assert body["score"] == 100
         assert body["findings"] == []
+
+    def test_response_matches_frontend_contract(self, env):
+        # frontend/src/lib/findings-contract.json is also checked against the dashboard fixtures.
+        module, tables = env
+        _seed(tables)
+        body = json.loads(module.handler(http_event(), None)["body"])
+        contract = json.loads((ROOT / "frontend" / "src" / "lib" / "findings-contract.json").read_text("utf-8"))
+        assert sorted(body) == contract["response"]
+        assert sorted(body["stats"]) == contract["stats"]
+        for key in ("ai_calls", "by_severity", "by_status", "honeypot"):
+            assert sorted(body["stats"][key]) == contract[f"stats.{key}"]
 
     def test_dashboard_full_response(self, env):
         module, tables = env
