@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "QueryStatusIndexes",
+      "Effect": "Allow",
+      "Action": ["dynamodb:Query"],
+      "Resource": [
+        "${FindingsTableArn}/index/status-index",
+        "${PendingActionsTableArn}/index/status-index"
+      ]
+    },
+    {
+      "Sid": "ReadTodayCounters",
+      "Effect": "Allow",
+      "Action": ["dynamodb:GetItem"],
+      "Resource": ["${CountersTableArn}"]
+    }
+  ]
+}

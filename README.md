@@ -29,6 +29,7 @@ Honeypot EC2 (Cowrie) → CloudWatch → Collector Lambda (rules) ──┘
 ### Specs (spec-driven development)
 Each feature was built with a spec in `.kiro/specs/<feature>/` (requirements.md in EARS notation → design.md → tasks.md), reviewing each phase before moving on and running the tasks from `tasks.md`:
 - `account-scanner`
+- `findings`
 - `honeypot-collector`
 - `investigator-agent`
 - `approval-fixer`

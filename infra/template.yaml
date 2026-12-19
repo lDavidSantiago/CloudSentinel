@@ -1,6 +1,21 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: CloudSentinel data layer (DynamoDB tables)
+Description: CloudSentinel data layer (DynamoDB tables) and Lambdas
+
+Parameters:
+  GuardianSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Value of the x-guardian-secret header the dashboard sends. Pass it at deploy time, never commit it.
+  DailyAiCalls:
+    Type: Number
+    Default: 50
+    Description: Maximum Bedrock calls per day.
+  AllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: Origin allowed by CORS on the Function URLs. Set it to the Amplify domain once it exists.
 
 Resources:
   # FindingsTable
@@ -13,9 +28,24 @@ Resources:
       AttributeDefinitions:
         - AttributeName: finding_id
           AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
       KeySchema:
         - AttributeName: finding_id
           KeyType: HASH
+      # List findings by status with Query instead of Scan.
+      # Every writer must set status and created_at, or the row is not in the index.
+      GlobalSecondaryIndexes:
+        - IndexName: status-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
 
@@ -43,9 +73,23 @@ Resources:
       AttributeDefinitions:
         - AttributeName: action_id
           AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
       KeySchema:
         - AttributeName: action_id
           KeyType: HASH
+      # List pending actions with Query instead of Scan.
+      GlobalSecondaryIndexes:
+        - IndexName: status-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
 
   # CountersTable
   # Budget and pitch stats: ai_calls#<date>, honeypot_stats#<date>, nacl_rules.
@@ -61,7 +105,78 @@ Resources:
         - AttributeName: counter_id
           KeyType: HASH
 
+  # SharedLayer
+  # Pure logic shared by every Lambda (score, stats, HTTP helpers).
+  # sam build puts lambdas/shared/* in /opt/python, imported as guardian_*.
+  SharedLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      Description: Guardian shared pure logic
+      ContentUri: ../lambdas/shared/
+      CompatibleRuntimes:
+        - python3.12
+    Metadata:
+      BuildMethod: python3.12
+
+  # FindingsFunction
+  # Findings, score, pending actions and stats for the dashboard (Function URL)
+  # and for the agent (direct invoke). Read-only: Query on status-index, GetItem on Counters.
+  FindingsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Guardian findings, score and stats (read-only)
+      CodeUri: ../lambdas/findings/
+      Handler: handler.handler
+      Runtime: python3.12
+      MemorySize: 256
+      Timeout: 10
+      Layers:
+        - !Ref SharedLayer
+      Environment:
+        Variables:
+          TABLE_FINDINGS: !Ref FindingsTable
+          TABLE_PENDING_ACTIONS: !Ref PendingActionsTable
+          TABLE_COUNTERS: !Ref CountersTable
+          GUARDIAN_SECRET: !Ref GuardianSecret
+          DAILY_AI_CALLS: !Ref DailyAiCalls
+      # CORS lives here only. The handler must not add CORS headers (they would be duplicated).
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins:
+            - !Ref AllowedOrigin
+          AllowMethods:
+            - GET
+          AllowHeaders:
+            - x-guardian-secret
+            - content-type
+          MaxAge: 300
+      # Same statements as iam/findings-policy.json. Keep both in sync.
+      Policies:
+        - Statement:
+            - Sid: QueryStatusIndexes
+              Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource:
+                - !Sub '${FindingsTable.Arn}/index/status-index'
+                - !Sub '${PendingActionsTable.Arn}/index/status-index'
+            - Sid: ReadTodayCounters
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource:
+                - !GetAtt CountersTable.Arn
+
 Outputs:
+  FindingsFunctionUrl:
+    Description: Function URL the dashboard calls (GET with x-guardian-secret).
+    Value: !GetAtt FindingsFunctionUrl.FunctionUrl
+  FindingsFunctionArn:
+    Description: ARN the investigator agent invokes as a tool (lambda:InvokeFunction).
+    Value: !GetAtt FindingsFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FindingsFunctionArn'
   FindingsTableName:
     Value: !Ref FindingsTable
     Export:

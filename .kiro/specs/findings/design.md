@@ -19,8 +19,8 @@ Pure logic (score, sort, stats, trimming, argument validation, Decimal conversio
 - Otherwise → direct invoke by the agent, authorized by IAM (`lambda:InvokeFunction` only on this function's ARN).
 
 ### Request flow (dashboard)
-1. Method must be `GET` (`requestContext.http.method`), else 405.
-2. Read `headers["x-guardian-secret"]` (Function URL headers are lowercase). Compare with `GUARDIAN_SECRET` using `hmac.compare_digest`. Missing env or mismatch → 401. No DynamoDB call before this check.
+1. Read `headers["x-guardian-secret"]` (Function URL headers are lowercase). Compare with `GUARDIAN_SECRET` using `hmac.compare_digest`. Missing env or mismatch → 401. No DynamoDB call before this check. The secret is checked first so an unauthenticated caller only ever sees 401.
+2. Method must be `GET` (`requestContext.http.method`), else 405.
 3. Query `Findings` `status-index` once per status (`open`, `pending`, `fixed`, `blocked`), following `LastEvaluatedKey`.
 4. Query `PendingActions` `status-index` with `status = pending`.
 5. `GetItem` on `Counters` for `ai_calls#<today UTC>` and `honeypot_stats#<today UTC>`.
@@ -48,13 +48,14 @@ Module names are prefixed with `guardian_` because the Layer content is placed a
 - `FINDING_TYPES` (the 9 types from `structure.md`), `SOURCES = ("scan", "honeypot")`
 - `compute_score(findings) -> int`
 - `sort_findings(findings) -> list`
-- `compute_stats(findings, pending_count, ai_calls_item, honeypot_item, daily_limit) -> dict`
+- `compute_stats(findings, pending_count, ai_calls_item, honeypot_item, daily_limit, statuses) -> dict` (`by_status` only has the statuses that were read)
 - `validate_agent_args(event) -> (args, error)`
 - `trim_for_agent(finding) -> dict`
 - `to_json_safe(obj)` → Decimal to int (if integral) or float, recursively.
 
 `guardian_http.py` (pure):
 - `is_http_event(event) -> bool`
+- `http_method(event) -> str`
 - `check_secret(headers, expected) -> bool`
 - `json_response(status, body) -> dict` with `Content-Type: application/json` only (CORS is set by the Function URL).
 
