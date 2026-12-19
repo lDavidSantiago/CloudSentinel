@@ -1,0 +1,1 @@
+# SharedLayer has no third-party dependencies (boto3 comes with the Lambda runtime).

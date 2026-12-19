@@ -1,0 +1,1 @@
+# No third-party dependencies: boto3 comes with the Lambda runtime and shared code comes from SharedLayer.
