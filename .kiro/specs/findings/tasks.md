@@ -32,7 +32,7 @@
     - _Requirements: 6.3_
   - [x] 4.4 Validate with `sam validate --lint` and `sam build`.
 
-- [ ] 5. Docs and PR
+- [x] 5. Docs and PR
   - [x] 5.1 `structure.md`: add `TABLE_PENDING_ACTIONS` and `TABLE_COUNTERS`; note CORS lives on the Function URL.
   - [x] 5.2 README: add the `findings` spec to the specs list.
-  - [ ] 5.3 Open PR "Closes #2" with a team note: `status` and `created_at` are required on every write; the tables skill must mention the GSI.
+  - [x] 5.3 Open PR "Closes #2" with a team note: `status` and `created_at` are required on every write; the tables skill must mention the GSI.
