@@ -10,12 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "infra" / "template.yaml"
 LAMBDAS = ("scan", "findings")
 
-# Same layout as Lambda: the layer in /opt/python, each function's own modules
-# (checks.py, agent_view.py, ...) next to its handler. Module names must be unique
-# across Lambdas; every handler.py is loaded by path with load_handler().
+# The layer, as in Lambda's /opt/python. Lambda code is loaded by file path in each test
+# (several Lambdas have a module called handler.py, so they must not share sys.path).
 sys.path.insert(0, str(ROOT / "lambdas" / "shared"))
-for _name in LAMBDAS:
-    sys.path.insert(0, str(ROOT / "lambdas" / _name))
 
 # Fake credentials so boto3 never touches a real account.
 os.environ["AWS_ACCESS_KEY_ID"] = "testing"
