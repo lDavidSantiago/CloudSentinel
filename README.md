@@ -104,6 +104,8 @@ In `.kiro/skills/`:
 
 ## Team
 - David Santiago Velasco Triana
+- Jhojan Stiven Castaño Jejen
+- Phanor Alejandro Castillo Cadavid
 <!-- add teammates -->
 
 ## Roadmap
