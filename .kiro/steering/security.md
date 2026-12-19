@@ -16,7 +16,8 @@ Guardian is a security tool: its own code must be exemplary.
 - Forbidden: `"Action": "*"`, `iam:*`, `ec2:*`, `s3:*`, `ssm:StartSession`, `ssm:SendCommand` on `AWS-RunShellScript`, `ec2-instance-connect:*`.
 - `ssm:SendCommand` only on the `Guardian-ReadOnlyChecks` document and the production instance.
 - NACL actions only on the honeypot NACL (`HONEYPOT_NACL_ID`).
-- `Resource: "*"` only for `Describe*`/`List*` actions that AWS does not allow restricting.
+- `Resource: "*"` only for actions that AWS does not allow restricting to a resource: `Describe*`/`List*`, plus these read-only `Get*` actions: `iam:GetAccountSummary`, `cloudwatch:GetMetricData`, `s3:GetAccountPublicAccessBlock` (checked by `tests/conftest.py`).
+- IAM actions only read (`Get*`/`List*`), never write.
 
 ## Untrusted data
 - Everything coming from the honeypot (commands, usernames, passwords, URLs) was written by attackers.
