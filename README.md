@@ -8,13 +8,23 @@ Students and small teams run AWS accounts without a security expert. **Guardian 
 
 <sub>Solid = built · faded/dashed = designed, not built yet. Dark version: [`docs/guardian-architecture-dark.png`](docs/guardian-architecture-dark.png).</sub>
 
+## See it working
+
+**1. Scan the account from the chat.** The agent runs `run_scan`, finds SSH open to the internet on the honeypot's security group, and the score drops to 85/100.
+
+![Guardian scanning the account from the chat](docs/screenshots/01-scan.png)
+
+**2. Check the server for CVEs.** `/check_cves` reads the installed packages over SSM (read-only) and matches them against known vulnerabilities: 17 fixable CVEs, each with the version that fixes it.
+
+![Guardian listing fixable CVEs on the EC2 server](docs/screenshots/02-check-cves.png)
+
 ## What it does today
 
 | Part | Where | What it does |
 |---|---|---|
 | **Chat agent** | `agent/` | Strands agent on **Amazon Bedrock AgentCore Runtime**. Claude Haiku answers fast; the `deep_investigate` tool hands hard questions to Claude Sonnet with read-only tools only. |
 | **Tool gateway** | `infra/agent.yaml` | **AgentCore Gateway** (MCP, AWS IAM auth, not open to the internet) in front of the tools Lambda. |
-| **Agent tools** | `lambdas/agent_tools/` | `list_findings`, `get_finding`, `get_stats`, `run_server_check`, `check_cves`, `propose_fix`. |
+| **Agent tools** | `lambdas/agent_tools/` | `run_scan`, `list_findings`, `get_finding`, `get_stats`, `run_server_check`, `check_cves`, `propose_fix`, among others. |
 | **Server checks** | `ssm/Guardian-ReadOnlyChecks.yaml` | The AI has **no shell**: it can only pick a check from a fixed, read-only SSM menu. |
 | **Memory** | `infra/agent.yaml` | **AgentCore Memory**: short term (the session) and long term (team facts and preferences). |
 | **Scanner** | `lambdas/scan/` | Scans the account and writes findings (MVP: SSH open to the internet, `sg_open_ssh`). |
