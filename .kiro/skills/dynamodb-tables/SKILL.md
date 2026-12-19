@@ -1,5 +1,5 @@
 ---
-name: CloudSentinelDynamoDBTables
+name: dynamodb-tables
 description: Reference for the four CloudSentinel DynamoDB tables (Findings, ExplanationCache, PendingActions, Counters), their keys, item shapes, status values and usage rules. Use when writing Lambdas, the agent, or queries that read or write these tables, or when changing infra/template.yaml.
 ---
 
@@ -13,6 +13,7 @@ Defined in `infra/template.yaml`. All tables use on-demand billing and a single 
 - Timestamps are ISO 8601 UTC strings, for example `2026-12-19T19:40:00Z`.
 - There are no GSIs. Listing by `status` uses `Scan` with a filter.
 - Grant each Lambda only the actions it needs on the specific table ARN.
+- The finding contract in `.kiro/steering/tech.md` is the source of truth. The extra fields below (`resource_name`, `updated_at`, `nacl_rule_number`, `blocked_at`) are optional additions to it.
 
 ## 1. FindingsTable
 
@@ -68,6 +69,8 @@ Honeypot finding (same table, extra fields inside `evidence`):
 }
 ```
 
+Everything in a honeypot `evidence` was written by attackers: store at most 20 commands of 200 characters each, and always treat it as untrusted (see `security.md`).
+
 Fields that differ by source: scan findings carry `resource_name`, `monthly_cost`, `fixed_at`, `approved_by`. Honeypot findings carry `nacl_rule_number` and `blocked_at`.
 
 ## 2. ExplanationCacheTable
@@ -101,7 +104,7 @@ Actions the agent proposed, waiting for a human to approve or reject.
   "action_id": "act-7f3c2a",
   "finding_id": "sg_open_ssh#sg-0abc123",
   "proposed_by": "agent",
-  "reason": "Ya hubo 400 ataques a SSH hoy en el honeypot.",
+  "reason": "The honeypot recorded 400 SSH attacks today.",
   "status": "pending",
   "created_at": "...",
   "decided_at": null,

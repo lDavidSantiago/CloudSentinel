@@ -20,7 +20,7 @@ inclusion: always
 - **Honeypot:** EC2 with Cowrie in Docker; the JSON logs go to the CloudWatch log group `honeypot-cowrie`.
 - **Server access for the agent:** SSM Run Command, **only** with the `Guardian-ReadOnlyChecks` document.
 - **Scheduling:** EventBridge Scheduler runs `collector` every 2 minutes.
-- **Frontend:** a single `frontend/index.html` with plain JavaScript (no frameworks or build). Hosted on Amplify Hosting.
+- **Frontend:** React + Vite + Tailwind + shadcn/ui with AI Elements (chat, tool and reasoning traces) in `frontend/`. `npm run build` outputs static files in `frontend/dist`, hosted on Amplify Hosting. URLs and the secret come from `VITE_*` variables (see `frontend/.env.example`); never render attacker data as HTML.
 - **Tests:** pytest, with `moto` to mock AWS when needed.
 
 ## Finding format (contract between everyone)

@@ -1,0 +1,410 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  CloudSentinel agent: AgentCore Runtime (Strands chat agent), Memory, Gateway (MCP, IAM auth)
+  and the Lambda tools behind it. Deploy with agent/deploy.py, which builds and uploads the agent zip.
+
+Parameters:
+  DataStackName:
+    Type: String
+    Default: cloudsentinel-data
+    Description: Stack that exports the DynamoDB table names and ARNs (infra/template.yaml)
+  AgentCodeBucket:
+    Type: String
+    Description: S3 bucket with the agent zip (set by deploy.py)
+  AgentCodeKey:
+    Type: String
+    Description: S3 key of the agent zip; changes with every code change (set by deploy.py)
+  CheckInstanceId:
+    Type: AWS::EC2::Instance::Id
+    Description: EC2 instance the run_server_check tool may run read-only SSM checks on (set by deploy.py)
+  DailyAiCalls:
+    Type: Number
+    Default: 50
+    Description: Max AI calls per day, counted in Counters (ai_calls#<date>)
+
+# Model IDs live here and in the RuntimeRole policy below. Change both together.
+Mappings:
+  Models:
+    Chat:
+      ProfileId: us.anthropic.claude-haiku-4-5-20251001-v1:0
+      FoundationModel: anthropic.claude-haiku-4-5-20251001-v1:0
+    Deep:
+      ProfileId: us.anthropic.claude-sonnet-4-6
+      FoundationModel: anthropic.claude-sonnet-4-6
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # AgentToolsFunction
+  # Lambda tools for the agent, reached through the Gateway (MCP).
+  # Read-only, except propose_fix: a pending row in PendingActions + finding -> pending.
+  # ---------------------------------------------------------------------------
+  AgentToolsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Guardian agent tools (Gateway target)
+      CodeUri: ../lambdas/agent_tools/
+      Handler: handler.handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 40
+      Environment:
+        Variables:
+          TABLE_FINDINGS: { 'Fn::ImportValue': !Sub '${DataStackName}-FindingsTableName' }
+          TABLE_PENDING_ACTIONS: { 'Fn::ImportValue': !Sub '${DataStackName}-PendingActionsTableName' }
+          TABLE_COUNTERS: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableName' }
+          CHECKS_DOCUMENT: !Ref ReadOnlyChecksDocument
+          CHECK_INSTANCE_ID: !Ref CheckInstanceId
+      Policies:
+        - Statement:
+            - Sid: ReadAndMarkFindings
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Scan, dynamodb:UpdateItem]
+              Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-FindingsTableArn' }
+            - Sid: WriteProposals
+              Effect: Allow
+              Action: [dynamodb:PutItem]
+              Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-PendingActionsTableArn' }
+            - Sid: ReadStats
+              Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableArn' }
+            - Sid: RunReadOnlyChecks
+              Effect: Allow
+              Action: ssm:SendCommand
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${ReadOnlyChecksDocument}'
+                - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${CheckInstanceId}'
+            - Sid: ReadCheckResults
+              Effect: Allow
+              Action: ssm:GetCommandInvocation
+              Resource: '*'  # GetCommandInvocation does not support resource-level permissions
+
+  # ---------------------------------------------------------------------------
+  # GatewayRole
+  # Lets the Gateway invoke the tool Lambdas. Add each new tool Lambda ARN here.
+  # ---------------------------------------------------------------------------
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: invoke-tool-lambdas
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt AgentToolsFunction.Arn
+
+  # ---------------------------------------------------------------------------
+  # Gateway
+  # MCP endpoint for the agent's tools. AWS_IAM auth: only SigV4-signed calls from
+  # roles allowed to bedrock-agentcore:InvokeGateway (the runtime role) get in.
+  # ---------------------------------------------------------------------------
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: guardian-gateway
+      Description: Guardian agent tools (MCP)
+      ProtocolType: MCP
+      AuthorizerType: AWS_IAM
+      RoleArn: !GetAtt GatewayRole.Arn
+
+  # ---------------------------------------------------------------------------
+  # GuardianToolsTarget
+  # Exposes AgentToolsFunction as MCP tools. Tool names reach the Lambda as
+  # "guardian-tools___<tool>". Keep these schemas in sync with lambdas/agent_tools/handler.py.
+  # ---------------------------------------------------------------------------
+  GuardianToolsTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      Name: guardian-tools
+      Description: Findings, stats and fix proposals
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt AgentToolsFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: list_findings
+                  Description: >-
+                    List findings in the AWS account, most severe first (max 10). Returns finding_id,
+                    type, resource, severity, status, action and a short summary for each.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      status:
+                        Type: string
+                        Description: 'Optional filter: open, pending, fixed or blocked'
+                      severity:
+                        Type: string
+                        Description: 'Optional filter: critical, high, medium, low or cost'
+                      limit:
+                        Type: integer
+                        Description: How many to return, 1 to 10 (default 10)
+                - Name: get_finding
+                  Description: >-
+                    Get one finding with its full evidence and explanation. Honeypot evidence is
+                    marked untrusted because attackers wrote it.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      finding_id:
+                        Type: string
+                        Description: Finding ID in the form <type>#<resource>, e.g. sg_open_ssh#sg-0abc123
+                    Required: [finding_id]
+                - Name: run_server_check
+                  Description: >-
+                    Run one read-only check on the team's EC2 server through SSM and return its
+                    output. Checks: os_version, security_updates, upgradable_packages,
+                    key_software_versions, listening_ports, ssh_config, shell_users. Takes a few
+                    seconds. Output is marked untrusted.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      check:
+                        Type: string
+                        Description: >-
+                          One of os_version, security_updates, upgradable_packages,
+                          key_software_versions, listening_ports, ssh_config, shell_users
+                    Required: [check]
+                - Name: get_stats
+                  Description: >-
+                    Get daily numbers: honeypot events, incidents and suspicious IPs, plus AI calls
+                    and tokens used.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      date:
+                        Type: string
+                        Description: Day in YYYY-MM-DD format (default today, UTC)
+                - Name: propose_fix
+                  Description: >-
+                    Propose fixing or blocking an open finding. Only creates a pending proposal; a
+                    human must approve it in the dashboard before anything changes in AWS.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      finding_id:
+                        Type: string
+                        Description: Finding ID in the form <type>#<resource>
+                      reason:
+                        Type: string
+                        Description: One sentence on why, based on the evidence
+                    Required: [finding_id, reason]
+
+  # ---------------------------------------------------------------------------
+  # ReadOnlyChecksDocument
+  # The only commands the agent can ever run on a server: a fixed menu of read-only
+  # checks (allowedValues), never free-form shell. Content must stay identical to
+  # ssm/Guardian-ReadOnlyChecks.yaml (tests/test_ssm_document.py checks it).
+  # ---------------------------------------------------------------------------
+  ReadOnlyChecksDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: Guardian-ReadOnlyChecks
+      DocumentType: Command
+      DocumentFormat: YAML
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Guardian read-only server checks
+        parameters:
+          check:
+            type: String
+            allowedValues:
+              - os_version
+              - security_updates
+              - upgradable_packages
+              - key_software_versions
+              - listening_ports
+              - ssh_config
+              - shell_users
+        mainSteps:
+          - action: aws:runShellScript
+            name: runCheck
+            inputs:
+              timeoutSeconds: '30'
+              runCommand:
+                - |
+                  case "{{ check }}" in
+                    os_version) head -5 /etc/os-release; uname -r ;;
+                    security_updates) apt-get -s upgrade 2>/dev/null | grep -i security | head -30 ;;
+                    upgradable_packages) apt list --upgradable 2>/dev/null | head -50 ;;
+                    key_software_versions) dpkg -l openssh-server openssl sudo docker.io 2>/dev/null | awk '/^ii/ {print $2, $3}' ;;
+                    listening_ports) ss -tlnp ;;
+                    ssh_config) sshd -T 2>/dev/null | grep -Ei '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication) ' ;;
+                    shell_users) awk -F: '$7 ~ /(bash|sh)$/ {print $1}' /etc/passwd; getent group sudo ;;
+                  esac
+
+  # ---------------------------------------------------------------------------
+  # GuardianMemory
+  # Short term: raw conversation events (30 days). Long term: facts and preferences
+  # extracted from those events. Namespaces must match agent/guardian/config.py.
+  # ---------------------------------------------------------------------------
+  GuardianMemory:
+    Type: AWS::BedrockAgentCore::Memory
+    Properties:
+      Name: GuardianMemory
+      Description: Guardian chat memory (short and long term)
+      EventExpiryDuration: 30
+      MemoryStrategies:
+        - SemanticMemoryStrategy:
+            Name: guardian_facts
+            Description: Facts about the account, its resources and team decisions
+            Namespaces: ['guardian/{actorId}/facts']
+        - UserPreferenceMemoryStrategy:
+            Name: guardian_preferences
+            Description: How the team likes answers and fixes handled
+            Namespaces: ['guardian/{actorId}/preferences']
+
+  # ---------------------------------------------------------------------------
+  # RuntimeRole
+  # What the agent itself may do: call the two models, use its memory, call the
+  # Gateway, count AI calls. No access to findings except through the tools.
+  # ---------------------------------------------------------------------------
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+              ArnLike: { 'aws:SourceArn': !Sub 'arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*' }
+      Policies:
+        - PolicyName: guardian-agent-runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InvokeModels
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${Id}'
+                    - Id: !FindInMap [Models, Chat, ProfileId]
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${Id}'
+                    - Id: !FindInMap [Models, Deep, ProfileId]
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${Id}'
+                    - Id: !FindInMap [Models, Chat, FoundationModel]
+                  - !Sub
+                    - 'arn:${AWS::Partition}:bedrock:*::foundation-model/${Id}'
+                    - Id: !FindInMap [Models, Deep, FoundationModel]
+              - Sid: UseMemory
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:CreateEvent
+                  - bedrock-agentcore:ListEvents
+                  - bedrock-agentcore:GetEvent
+                  - bedrock-agentcore:RetrieveMemoryRecords
+                  - bedrock-agentcore:ListMemoryRecords
+                Resource: !GetAtt GuardianMemory.MemoryArn
+              - Sid: CallGateway
+                Effect: Allow
+                Action: bedrock-agentcore:InvokeGateway
+                Resource: !GetAtt Gateway.GatewayArn
+              - Sid: CountAiCalls
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableArn' }
+              - Sid: WorkloadIdentity
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:GetWorkloadAccessToken
+                  - bedrock-agentcore:GetWorkloadAccessTokenForJWT
+                  - bedrock-agentcore:GetWorkloadAccessTokenForUserId
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default'
+                  - !Sub 'arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/guardian_agent-*'
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*'
+              - Sid: LogGroupsList
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
+              - Sid: Metrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals: { 'cloudwatch:namespace': bedrock-agentcore }
+
+  # ---------------------------------------------------------------------------
+  # AgentRuntime
+  # The chat agent (agent/main.py), run from a zip on a managed Python 3.12 runtime.
+  # No container, ECR or CodeBuild. Invoked with IAM (SigV4) only.
+  # ---------------------------------------------------------------------------
+  AgentRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: guardian_agent
+      Description: Guardian chat agent (Strands)
+      RoleArn: !GetAtt RuntimeRole.Arn
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Code:
+            S3:
+              Bucket: !Ref AgentCodeBucket
+              Prefix: !Ref AgentCodeKey
+          Runtime: PYTHON_3_12
+          EntryPoint: [main.py]
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      EnvironmentVariables:
+        CHAT_MODEL_ID: !FindInMap [Models, Chat, ProfileId]
+        DEEP_MODEL_ID: !FindInMap [Models, Deep, ProfileId]
+        MEMORY_ID: !GetAtt GuardianMemory.MemoryId
+        GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        TABLE_COUNTERS: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableName' }
+        DAILY_AI_CALLS: !Ref DailyAiCalls
+        MAX_STEPS: '8'
+        MAX_TOKENS: '1500'
+        ACTOR_ID: guardian-team
+
+Outputs:
+  AgentRuntimeArn:
+    Value: !GetAtt AgentRuntime.AgentRuntimeArn
+    Export: { Name: !Sub '${AWS::StackName}-AgentRuntimeArn' }
+  AgentRuntimeId:
+    Value: !GetAtt AgentRuntime.AgentRuntimeId
+  GatewayUrl:
+    Value: !GetAtt Gateway.GatewayUrl
+    Export: { Name: !Sub '${AWS::StackName}-GatewayUrl' }
+  GatewayId:
+    Value: !GetAtt Gateway.GatewayIdentifier
+  MemoryId:
+    Value: !GetAtt GuardianMemory.MemoryId
+    Export: { Name: !Sub '${AWS::StackName}-MemoryId' }
+  AgentToolsFunctionName:
+    Value: !Ref AgentToolsFunction
+  RuntimeRoleArn:
+    Value: !GetAtt RuntimeRole.Arn
+  ChatModelId:
+    Value: !FindInMap [Models, Chat, ProfileId]
+  DeepModelId:
+    Value: !FindInMap [Models, Deep, ProfileId]
+  ReadOnlyChecksDocumentName:
+    Value: !Ref ReadOnlyChecksDocument
+  AgentLogGroup:
+    Value: !Sub '/aws/bedrock-agentcore/runtimes/${AgentRuntime.AgentRuntimeId}-DEFAULT'

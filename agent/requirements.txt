@@ -1,0 +1,6 @@
+# Runtime dependencies, bundled into the agent zip by deploy.py (Linux ARM64 wheels).
+# Dev-only tools (pytest, moto) are not listed here.
+strands-agents
+bedrock-agentcore
+boto3
+pydantic>=2
