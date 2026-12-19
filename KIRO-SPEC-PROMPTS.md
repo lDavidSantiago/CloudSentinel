@@ -21,6 +21,7 @@ Spec: investigator-agent. Lambda lambdas/investigate with a Bedrock agent (Conve
 Tools (read-only): list_findings, get_resource_details(resource_id), get_honeypot_activity(port, hours) from CloudWatch Logs honeypot-cowrie, check_server(check) via SSM Run Command ONLY with the Guardian-ReadOnlyChecks document (see ssm/), get_recent_changes(resource_id) from CloudTrail LookupEvents, get_cost(resource_id) with a price table, and propose_fix(finding_id, reason) which only creates a pending row in PendingActions.
 Limits: MAX_STEPS=8, maxTokens 1500, daily limit in Counters, log tokens. Honeypot data inside <untrusted_data>. Small tool outputs, and errors returned as data.
 Fallback: if the loop fails, a single call without tools.
+Every other Guardian Lambda (scan, findings, collector, ...) is also an agent tool, invoked directly with lambda:InvokeFunction; add each one as it is finished (see "Agent tools" in tech.md). Never fix.
 Follow security.md and the add-agent-tool skill. EARS requirements and pytest tests.
 ```
 

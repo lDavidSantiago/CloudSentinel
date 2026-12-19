@@ -48,3 +48,13 @@ inclusion: always
 - At most `DAILY_AI_CALLS` (default 50) per day, counted in `Counters`.
 - Log `usage.inputTokens` and `usage.outputTokens` from every response.
 - Explanations cached by finding type or fingerprint: never explain the same thing twice.
+
+## Agent tools: every Lambda is a tool
+- Each Lambda we build (`scan`, `findings`, `collector`, and the ones that follow) is also a **tool of the investigator agent**. Each new Lambda is added to the agent's tool list once it is finished.
+- So every `handler(event, context)` must handle two kinds of caller:
+  - **Function URL** (dashboard): HTTP event with `requestContext`; check the `x-guardian-secret` header.
+  - **Direct invoke** (agent, `lambda:InvokeFunction`): plain JSON event without `requestContext`, already authorized by IAM; skip the header check.
+- For the agent, return a small JSON `dict` (top 5–10 items, text ≤ ~300 characters). Return errors as `{"error": "<message>"}`, never as exceptions.
+- The tool wrapper lives in `lambdas/investigate/tools/<lambda>.py`. It invokes the Lambda and has a toolSpec with a concrete English description.
+- The `investigate` role gets `lambda:InvokeFunction` **only** on the ARNs of the Lambdas that are tools.
+- **Exception:** `fix` is **never** a tool. The agent can only ask for changes through `propose_fix` (see `security.md`).
