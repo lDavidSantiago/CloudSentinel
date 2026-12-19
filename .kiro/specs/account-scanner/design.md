@@ -10,7 +10,7 @@ Investigator agent --lambda:InvokeFunction-------------+         |
 
 ## Stacks
 - `infra/template.yaml` (stack `cloudsentinel-data`): the DynamoDB tables. Not changed.
-- `infra/scan.yaml` (stack `cloudsentinel-scan`, config `infra/samconfig-scan.toml`): `SharedLayer`, `ScanLogGroup`, `ScanRole`, `ScanFunction` with its Function URL. It reads the table with `Fn::ImportValue` of `${DataStackName}-FindingsTableName` and `-FindingsTableArn`.
+- `infra/template.yaml` (single stack with the tables and every Lambda): `SharedLayer`, `ScanLogGroup`, `ScanRole`, `ScanFunction` with its Function URL. It references the table directly with `!Ref FindingsTable` / `${FindingsTable.Arn}`. (Moved from a separate `infra/scan.yaml` stack so every Lambda shares one template and one Layer.)
 - `GuardianSecret` is a `NoEcho` parameter without a default, passed with `--parameter-overrides` at deploy time.
 
 ## Code

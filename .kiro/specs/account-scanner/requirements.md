@@ -29,7 +29,7 @@ The Lambda has two callers: the dashboard (Function URL) and the investigator ag
 2. WHEN `GUARDIAN_SECRET` is not configured, THE SYSTEM SHALL respond `401` (fail closed).
 3. THE SYSTEM SHALL compare the secret in constant time (`hmac.compare_digest`).
 4. WHEN an authorized request uses a method other than `POST`, THE SYSTEM SHALL respond `405`.
-5. THE SYSTEM SHALL respond in JSON with `Content-Type: application/json` and CORS headers.
+5. THE SYSTEM SHALL respond in JSON with `Content-Type: application/json`. CORS is configured on the Function URL, not in the response (it would be duplicated).
 6. IF the scan fails, THEN THE SYSTEM SHALL respond `500` with `{"error": "scan failed"}` and no internal details.
 
 ## Requirement 5: tool for the investigator agent
@@ -40,4 +40,4 @@ The Lambda has two callers: the dashboard (Function URL) and the investigator ag
 ## Requirement 6: least privilege
 1. THE `scan` role SHALL have only `ec2:DescribeSecurityGroups` (Resource `*`, AWS does not allow restricting it), `dynamodb:UpdateItem` on the `Findings` ARN, and `logs:CreateLogStream`/`logs:PutLogEvents` on its own log group.
 2. THE `scan` role SHALL NOT have managed policies (no `SecurityAudit`, no `AWSLambdaBasicExecutionRole`).
-3. `iam/scan-policy.json` SHALL match the policy in `infra/scan.yaml`.
+3. `iam/scan-policy.json` SHALL match the policy of `ScanRole` in `infra/template.yaml`.

@@ -14,9 +14,13 @@ FINDING_TYPES = (
     "honeypot_attacker",
 )
 
+# Ordered from most to least urgent: also the sort order of the dashboard.
 SEVERITIES = ("critical", "high", "medium", "low", "cost")
 ACTIONS = ("fix", "block", "manual")
 SOURCES = ("scan", "honeypot")
+STATUSES = ("open", "pending", "fixed", "blocked")
+# Statuses that still need attention (they count against the score).
+ACTIVE_STATUSES = ("open", "pending")
 
 
 def utc_now() -> str:

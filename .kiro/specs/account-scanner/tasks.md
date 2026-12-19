@@ -10,11 +10,11 @@
 - [x] 3. `lambdas/scan/handler.py`
   - [x] 3.1 Function URL: secret check with `hmac.compare_digest` before scanning, 401/405/500 (Req 4)
   - [x] 3.2 Direct invoke: small dict, errors as data (Req 5)
-- [x] 4. Infra in `infra/scan.yaml` + `infra/samconfig-scan.toml`
+- [x] 4. Infra in `infra/template.yaml` (moved from `infra/scan.yaml`)
   - [x] 4.1 `SharedLayer` with `BuildMethod: python3.12`
   - [x] 4.2 `ScanLogGroup` and `ScanRole` with the minimal policy (Req 6)
   - [x] 4.3 `ScanFunction` with Function URL, imports from `cloudsentinel-data`
   - [x] 4.4 `iam/scan-policy.json` identical to the template (Req 6.3)
 - [x] 5. Tests in `tests/test_scan.py` with `moto` (all requirements)
-- [x] 6. Validate: `cfn-lint infra/scan.yaml` and `pytest`
+- [x] 6. Validate: `cfn-lint infra/template.yaml` and `pytest`
 - [ ] 7. Deploy and try against the real account (`sam build` needs Python 3.12 or Docker)

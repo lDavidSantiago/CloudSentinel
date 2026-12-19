@@ -15,7 +15,7 @@
       "Action": [
         "dynamodb:UpdateItem"
       ],
-      "Resource": "${FindingsTableArn}"
+      "Resource": "${FindingsTable.Arn}"
     },
     {
       "Sid": "WriteOwnLogs",
