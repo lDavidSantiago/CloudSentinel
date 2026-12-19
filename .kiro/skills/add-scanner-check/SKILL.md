@@ -8,7 +8,7 @@ description: How to add a new security or cost check to Guardian's scanner. Use 
 1. **Define the type** in snake_case (e.g. `rds_public`) and add it to the list of types in `lambdas/shared/`.
 2. **Write the function** in `lambdas/scan/checks.py`:
    - Signature: `def check_<type>(clients) -> list[dict]`.
-   - Only read calls (`describe_*`, `list_*`, `get_*`), covered by the `SecurityAudit` policy.
+   - Only read calls (`describe_*`, `list_*`, `get_*`). Add the exact read action to `iam/scan-policy.json` and to `ScanRole` in `infra/template.yaml` (the scan role does not use `SecurityAudit`; a test checks both stay identical).
    - Skip resources tagged `guardian:role = honeypot`.
    - Return findings in the format from `tech.md`. `finding_id` = `<type>#<resource>`, so it is idempotent.
 3. **Choose the severity**: critical, high, medium, low or cost. If it is a cost finding, fill `monthly_cost` in USD.

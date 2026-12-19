@@ -1,28 +1,48 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: CloudSentinel data layer (DynamoDB tables) and Lambdas
+Description: CloudSentinel (Guardian) - DynamoDB tables, shared Layer and every Lambda in one stack
+
+# Deploy (from infra/):
+#   sam build
+#   sam deploy --parameter-overrides GuardianSecret=<value>
+# Never write GuardianSecret in samconfig.toml or anywhere in the repo.
 
 Parameters:
   GuardianSecret:
     Type: String
     NoEcho: true
     MinLength: 16
-    Description: Value of the x-guardian-secret header the dashboard sends. Pass it at deploy time, never commit it.
+    Description: Value the dashboard sends in the x-guardian-secret header.
   DailyAiCalls:
     Type: Number
     Default: 50
+    MinValue: 1
     Description: Maximum Bedrock calls per day.
   AllowedOrigin:
     Type: String
     Default: '*'
-    Description: Origin allowed by CORS on the Function URLs. Set it to the Amplify domain once it exists.
+    Description: Origin allowed by CORS on every Function URL. Set it to the Amplify domain once it exists.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    MemorySize: 256
+    Layers:
+      - !Ref SharedLayer
 
 Resources:
+  # ---------------------------------------------------------------- data
+  # Tables are kept if the stack is deleted or a change would replace them,
+  # so a mistake in a Lambda change never wipes the data.
+
   # FindingsTable
   # Every problem Guardian found (scan + honeypot).
   # finding_id = <type>#<resource>, so re-scans overwrite instead of duplicating.
   FindingsTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -54,6 +74,8 @@ Resources:
   # cache_key = type#<type> (scan) or fp#<fingerprint> (honeypot).
   ExplanationCacheTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -68,6 +90,8 @@ Resources:
   # action_id links to a finding via finding_id.
   PendingActionsTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -96,6 +120,8 @@ Resources:
   # Update with atomic ADD expressions.
   CountersTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -105,33 +131,142 @@ Resources:
         - AttributeName: counter_id
           KeyType: HASH
 
-  # SharedLayer
-  # Pure logic shared by every Lambda (score, stats, HTTP helpers).
-  # sam build puts lambdas/shared/* in /opt/python, imported as guardian_*.
+  # ---------------------------------------------------------------- shared code
+  # sam build (BuildMethod python3.12) copies lambdas/shared/ into python/,
+  # so the package lands in /opt/python/guardian_shared.
   SharedLayer:
     Type: AWS::Serverless::LayerVersion
     Properties:
-      Description: Guardian shared pure logic
+      Description: Guardian shared code (finding format, score, HTTP helpers, DynamoDB helpers)
       ContentUri: ../lambdas/shared/
-      CompatibleRuntimes:
-        - python3.12
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Delete
     Metadata:
       BuildMethod: python3.12
+      BuildArchitecture: arm64
 
-  # FindingsFunction
-  # Findings, score, pending actions and stats for the dashboard (Function URL)
-  # and for the agent (direct invoke). Read-only: Query on status-index, GetItem on Counters.
+  # ---------------------------------------------------------------- scan
+  # Created explicitly so the role can write logs to this group only
+  # (instead of AWSLambdaBasicExecutionRole on Resource "*").
+  ScanLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-scan'
+      RetentionInDays: 14
+
+  # Keep the policy identical to iam/scan-policy.json (tests/test_scan.py checks it).
+  ScanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: scan-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadSecurityGroups
+                Effect: Allow
+                Action:
+                  - ec2:DescribeSecurityGroups
+                Resource: '*'
+              - Sid: WriteFindings
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${FindingsTable.Arn}'
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-scan:*'
+
+  ScanFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-scan'
+      Description: Scans the account and stores findings (read-only on AWS resources)
+      CodeUri: ../lambdas/scan/
+      Handler: handler.handler
+      Timeout: 60
+      Role: !GetAtt ScanRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ScanLogGroup
+      Environment:
+        Variables:
+          TABLE_FINDINGS: !Ref FindingsTable
+          GUARDIAN_SECRET: !Ref GuardianSecret
+      # AuthType NONE: the handler checks x-guardian-secret before scanning.
+      # CORS lives here only; handlers never add CORS headers (they would be duplicated).
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins: [!Ref AllowedOrigin]
+          AllowMethods: [POST]
+          AllowHeaders: [content-type, x-guardian-secret]
+          MaxAge: 300
+
+  # ---------------------------------------------------------------- findings
+  FindingsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-findings'
+      RetentionInDays: 14
+
+  # Keep the policy identical to iam/findings-policy.json (tests/test_findings.py checks it).
+  # Read-only: Query on the status indexes and GetItem on Counters. No Scan.
+  FindingsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: findings-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: QueryStatusIndexes
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${FindingsTable.Arn}/index/status-index'
+                  - !Sub '${PendingActionsTable.Arn}/index/status-index'
+              - Sid: ReadTodayCounters
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !Sub '${CountersTable.Arn}'
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-findings:*'
+
   FindingsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Description: Guardian findings, score and stats (read-only)
+      FunctionName: !Sub '${AWS::StackName}-findings'
+      Description: Findings, score, pending actions and stats (read-only)
       CodeUri: ../lambdas/findings/
       Handler: handler.handler
-      Runtime: python3.12
-      MemorySize: 256
       Timeout: 10
-      Layers:
-        - !Ref SharedLayer
+      Role: !GetAtt FindingsRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref FindingsLogGroup
       Environment:
         Variables:
           TABLE_FINDINGS: !Ref FindingsTable
@@ -139,44 +274,15 @@ Resources:
           TABLE_COUNTERS: !Ref CountersTable
           GUARDIAN_SECRET: !Ref GuardianSecret
           DAILY_AI_CALLS: !Ref DailyAiCalls
-      # CORS lives here only. The handler must not add CORS headers (they would be duplicated).
       FunctionUrlConfig:
         AuthType: NONE
         Cors:
-          AllowOrigins:
-            - !Ref AllowedOrigin
-          AllowMethods:
-            - GET
-          AllowHeaders:
-            - x-guardian-secret
-            - content-type
+          AllowOrigins: [!Ref AllowedOrigin]
+          AllowMethods: [GET]
+          AllowHeaders: [content-type, x-guardian-secret]
           MaxAge: 300
-      # Same statements as iam/findings-policy.json. Keep both in sync.
-      Policies:
-        - Statement:
-            - Sid: QueryStatusIndexes
-              Effect: Allow
-              Action:
-                - dynamodb:Query
-              Resource:
-                - !Sub '${FindingsTable.Arn}/index/status-index'
-                - !Sub '${PendingActionsTable.Arn}/index/status-index'
-            - Sid: ReadTodayCounters
-              Effect: Allow
-              Action:
-                - dynamodb:GetItem
-              Resource:
-                - !GetAtt CountersTable.Arn
 
 Outputs:
-  FindingsFunctionUrl:
-    Description: Function URL the dashboard calls (GET with x-guardian-secret).
-    Value: !GetAtt FindingsFunctionUrl.FunctionUrl
-  FindingsFunctionArn:
-    Description: ARN the investigator agent invokes as a tool (lambda:InvokeFunction).
-    Value: !GetAtt FindingsFunction.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-FindingsFunctionArn'
   FindingsTableName:
     Value: !Ref FindingsTable
     Export:
@@ -209,3 +315,15 @@ Outputs:
     Value: !GetAtt CountersTable.Arn
     Export:
       Name: !Sub '${AWS::StackName}-CountersTableArn'
+  ScanFunctionUrl:
+    Description: Function URL for the dashboard (POST with x-guardian-secret)
+    Value: !GetAtt ScanFunctionUrl.FunctionUrl
+  ScanFunctionArn:
+    Description: Used by the investigate role (lambda:InvokeFunction on this ARN only)
+    Value: !GetAtt ScanFunction.Arn
+  FindingsFunctionUrl:
+    Description: Function URL for the dashboard (GET with x-guardian-secret)
+    Value: !GetAtt FindingsFunctionUrl.FunctionUrl
+  FindingsFunctionArn:
+    Description: Used by the investigate role (lambda:InvokeFunction on this ARN only)
+    Value: !GetAtt FindingsFunction.Arn

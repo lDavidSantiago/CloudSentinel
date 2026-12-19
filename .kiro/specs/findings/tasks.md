@@ -1,38 +1,37 @@
 # Implementation Plan
 
-- [x] 1. Shared pure logic in the Layer
-  - [x] 1.1 Create `lambdas/shared/guardian_findings.py` with constants, `compute_score`, `sort_findings`, `to_json_safe`.
-    - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.2, 2.4_
-  - [x] 1.2 Add `compute_stats` to `guardian_findings.py`.
-    - _Requirements: 4.1, 4.2_
-  - [x] 1.3 Add `validate_agent_args` and `trim_for_agent` to `guardian_findings.py`.
+- [x] 1. Shared pure logic in `guardian_shared` (SharedLayer)
+  - [x] 1.1 Add `STATUSES` and `ACTIVE_STATUSES` to `guardian_shared/findings.py`.
+    - _Requirements: 1.1, 1.4_
+  - [x] 1.2 Create `guardian_shared/score.py` with `SEVERITY_POINTS`, `compute_score`, `sort_findings`, `compute_stats`.
+    - _Requirements: 1.1–1.6, 2.2, 4.1, 4.2_
+  - [x] 1.3 Create `guardian_shared/http.py` with `is_function_url`, `http_method`, `authorized`, `to_json_safe`, `http_response`, `log`; use it from `scan` too (removes the duplicated secret check and the CORS headers in code).
+    - _Requirements: 2.4, 2.5, 3.2, 3.3, 5.1, 6.5_
+  - [x] 1.4 Create `lambdas/findings/agent_view.py` with `validate_args`, `matches`, `trim`.
     - _Requirements: 5.3, 5.4, 5.5, 5.6_
-  - [x] 1.4 Create `lambdas/shared/guardian_http.py` with `is_http_event`, `check_secret`, `json_response`.
-    - _Requirements: 2.5, 3.2, 3.3, 5.1_
 
-- [x] 2. Pure logic tests
-  - [x] 2.1 Create `tests/conftest.py` (Layer path, fake AWS credentials, load handler by path).
-  - [x] 2.2 Pure tests in `tests/test_findings.py`: score, sort, stats, Decimal, args, trimming.
-    - _Requirements: 1.*, 2.2, 2.4, 4.*, 5.3–5.6_
-
-- [x] 3. Handler
-  - [x] 3.1 Create `lambdas/findings/handler.py`: routing, 405, 401 before any read, paginated `Query` on `status-index`, `GetItem` on Counters.
+- [x] 2. Handler
+  - [x] 2.1 `lambdas/findings/handler.py`: routing, 401 before any read, 405, paginated `Query` on `status-index`, `GetItem` on Counters.
     - _Requirements: 2.1, 2.3, 2.6, 3.1, 3.4, 4.3, 6.1, 6.2_
-  - [x] 3.2 Agent path: filters, top N, `total_matching`, `untrusted`, errors as data.
+  - [x] 2.2 Agent path: filters, top N, `total_matching`, `untrusted`, errors as data.
     - _Requirements: 5.1, 5.2, 5.3, 5.5, 5.6, 5.7_
-  - [x] 3.3 Handler tests with `moto` (tables with GSI): 401/405/200 dashboard, agent without args, with filters, invalid args, error as data.
-    - _Requirements: 2.*, 3.*, 5.*_
 
-- [x] 4. Infrastructure and IAM
-  - [x] 4.1 `infra/template.yaml`: add `status-index` GSI to `FindingsTable` and `PendingActionsTable`.
-    - _Requirements: 6.1_
-  - [x] 4.2 `infra/template.yaml`: parameters, `SharedLayer`, `FindingsFunction` with Function URL + CORS, policies, outputs.
-    - _Requirements: 6.3, 6.4, 6.5, 6.6, 6.7_
-  - [x] 4.3 Create `iam/findings-policy.json` matching the template policies.
+- [x] 3. Infrastructure and IAM (single template)
+  - [x] 3.1 Move the scanner from `infra/scan.yaml` into `infra/template.yaml`; delete `scan.yaml` and `samconfig-scan.toml`.
+  - [x] 3.2 `Globals` (arm64, shared Layer), one `SharedLayer`, `DeletionPolicy: Retain` on tables, `status-index` GSI on Findings and PendingActions.
+    - _Requirements: 6.1, 6.6_
+  - [x] 3.3 `FindingsLogGroup`, `FindingsRole`, `FindingsFunction` with Function URL + CORS, outputs.
+    - _Requirements: 6.3, 6.4, 6.5, 6.7_
+  - [x] 3.4 `iam/findings-policy.json` identical to `FindingsRole`.
     - _Requirements: 6.3_
-  - [x] 4.4 Validate with `sam validate --lint` and `sam build`.
 
-- [x] 5. Docs and PR
-  - [x] 5.1 `structure.md`: add `TABLE_PENDING_ACTIONS` and `TABLE_COUNTERS`; note CORS lives on the Function URL.
-  - [x] 5.2 README: add the `findings` spec to the specs list.
-  - [x] 5.3 Open PR "Closes #2" with a team note: `status` and `created_at` are required on every write; the tables skill must mention the GSI.
+- [x] 4. Tests
+  - [x] 4.1 Shared `tests/conftest.py` (paths, `load_handler`, IAM checks) and adapt `tests/test_scan.py`.
+  - [x] 4.2 `tests/test_findings.py`: pure, handler with moto, scanner integration, IAM.
+    - _Requirements: 1.*, 2.*, 3.*, 4.*, 5.*, 6.2, 6.3_
+  - [x] 4.3 `pytest`, `cfn-lint infra/template.yaml`, `sam validate --lint`, `sam build`.
+
+- [x] 5. Docs
+  - [x] 5.1 `structure.md`: single template, `guardian_shared` package, roles, CORS, no Scan, new env vars.
+  - [x] 5.2 Scanner spec and `add-scanner-check` skill: `scan.yaml` → `template.yaml`.
+  - [x] 5.3 README: add the `findings` spec.

@@ -6,15 +6,17 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from guardian_findings import (
-    compute_score,
-    compute_stats,
-    sort_findings,
-    to_json_safe,
-    trim_for_agent,
-    validate_agent_args,
-)
-from guardian_http import check_secret
+from agent_view import trim as trim_for_agent
+from agent_view import validate_args as validate_agent_args
+from conftest import assert_policy_file_matches, assert_role_follows_security_rules, load_handler, sub_string
+from guardian_shared.findings import make_finding
+from guardian_shared.http import authorized, to_json_safe
+from guardian_shared.score import compute_score, compute_stats, sort_findings
+from guardian_shared.store import upsert_finding
+
+
+def check_secret(headers, expected):
+    return authorized({"headers": headers}, expected)
 
 SECRET = "s3cret-for-tests-0123456789"
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -201,7 +203,7 @@ def _create_table(ddb, name, key, with_index):
 
 
 @pytest.fixture
-def env(monkeypatch, handler_loader):
+def env(monkeypatch):
     monkeypatch.setenv("TABLE_FINDINGS", "Findings")
     monkeypatch.setenv("TABLE_PENDING_ACTIONS", "PendingActions")
     monkeypatch.setenv("TABLE_COUNTERS", "Counters")
@@ -214,9 +216,7 @@ def env(monkeypatch, handler_loader):
             "pending": _create_table(ddb, "PendingActions", "action_id", True),
             "counters": _create_table(ddb, "Counters", "counter_id", False),
         }
-        module = handler_loader("findings")
-        module._dynamodb = None
-        yield module, tables
+        yield load_handler("findings"), tables
 
 
 def _seed(tables):
@@ -347,3 +347,30 @@ class TestHandlerAgent:
         module, _ = env
         monkeypatch.setenv("TABLE_FINDINGS", "DoesNotExist")
         assert module.handler({}, None) == {"error": "internal error"}
+
+
+class TestHandlerWithScanner:
+    def test_finding_written_by_scanner_is_listed(self, env):
+        # The scanner writes with UpdateItem; the row must reach status-index (status + created_at).
+        module, tables = env
+        finding = make_finding(finding_type="sg_open_ssh", resource="sg-9", resource_name="prod-web-sg",
+                               severity="high", action="fix", evidence={"port": 22, "cidr": "0.0.0.0/0"})
+        assert upsert_finding(tables["findings"], finding) == "created"
+
+        out = module.handler({}, None)
+        assert [x["finding_id"] for x in out["findings"]] == ["sg_open_ssh#sg-9"]
+        assert out["score"] == 85
+
+
+# ---------- IAM: iam/findings-policy.json must match FindingsRole in infra/template.yaml ----------
+
+def test_iam_policy_file_matches_template():
+    assert_policy_file_matches("FindingsRole", "findings-policy.json")
+
+
+def test_findings_role_is_read_only_without_scan():
+    doc = assert_role_follows_security_rules("FindingsRole")
+    ddb = sorted(a for s in doc["Statement"] for a in s["Action"] if a.startswith("dynamodb:"))
+    assert ddb == ["dynamodb:GetItem", "dynamodb:Query"]
+    query = next(s for s in doc["Statement"] if s["Sid"] == "QueryStatusIndexes")
+    assert all(r.endswith("/index/status-index") for r in sub_string(query["Resource"]))

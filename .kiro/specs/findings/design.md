@@ -10,7 +10,7 @@ Dashboard ──GET + x-guardian-secret──► Function URL ─┐
 Agent ──lambda:InvokeFunction {filters}──────────────┘            └► GetItem Counters (ai_calls#date, honeypot_stats#date)
 ```
 
-Pure logic (score, sort, stats, trimming, argument validation, Decimal conversion) lives in the shared Layer and has no boto3. The handler only does I/O and routing.
+Pure logic (score, sort, stats, argument validation, trimming, Decimal conversion) has no boto3. The handler only does I/O and routing.
 
 ## Architecture
 
@@ -19,7 +19,7 @@ Pure logic (score, sort, stats, trimming, argument validation, Decimal conversio
 - Otherwise → direct invoke by the agent, authorized by IAM (`lambda:InvokeFunction` only on this function's ARN).
 
 ### Request flow (dashboard)
-1. Read `headers["x-guardian-secret"]` (Function URL headers are lowercase). Compare with `GUARDIAN_SECRET` using `hmac.compare_digest`. Missing env or mismatch → 401. No DynamoDB call before this check. The secret is checked first so an unauthenticated caller only ever sees 401.
+1. Read `x-guardian-secret` (case-insensitive). Compare with `GUARDIAN_SECRET` using `hmac.compare_digest`. Missing env or mismatch → 401. No DynamoDB call before this check. The secret is checked first so an unauthenticated caller only ever sees 401.
 2. Method must be `GET` (`requestContext.http.method`), else 405.
 3. Query `Findings` `status-index` once per status (`open`, `pending`, `fixed`, `blocked`), following `LastEvaluatedKey`.
 4. Query `PendingActions` `status-index` with `status = pending`.
@@ -28,42 +28,26 @@ Pure logic (score, sort, stats, trimming, argument validation, Decimal conversio
 
 ### Request flow (agent)
 1. Validate arguments (pure function). Invalid → `{"error": ...}`, no DynamoDB call.
-2. If `status` is given, query only that status. Otherwise query `open` and `pending`.
-3. Stats need every open/pending finding, so `open` and `pending` are always queried; `fixed`/`blocked` only when requested.
-4. Filter by `severity`, `type`, `source` in Python, sort, keep `limit`, trim.
-5. Return `{score, stats, total_matching, findings, untrusted}`. `untrusted` is `true` if any returned item comes from the honeypot.
-6. Any exception → log it, return `{"error": "internal error"}`.
+2. `open` and `pending` are always queried (score and stats need them); `fixed`/`blocked` only when requested with `status`.
+3. Filter by `severity`, `type`, `source` in Python, sort, keep `limit`, trim.
+4. Return `{score, stats, total_matching, findings, untrusted}`. `untrusted` is `true` if any returned item comes from the honeypot.
+5. Any exception → log it, return `{"error": "internal error"}`.
 
 `pending_actions` (the list) is not returned to the agent: the agent creates them itself through `propose_fix`; the count is in `stats.pending_actions`.
 
 ## Components and Interfaces
 
-### Layer `lambdas/shared/`
-Module names are prefixed with `guardian_` because the Layer content is placed at the root of `/opt/python` and imported as top-level modules.
+### Shared package `lambdas/shared/guardian_shared/` (SharedLayer)
+Shared with the scanner. Imported as `from guardian_shared.<module> import ...`.
 
-`guardian_findings.py` (pure):
-- `SEVERITY_POINTS = {"critical": 25, "high": 15, "medium": 8, "low": 3, "cost": 5}`
-- `SEVERITY_ORDER = ["critical", "high", "medium", "low", "cost"]`
-- `ACTIVE_STATUSES = ("open", "pending")`, `ALL_STATUSES = ("open", "pending", "fixed", "blocked")`
-- `FINDING_TYPES` (the 9 types from `structure.md`), `SOURCES = ("scan", "honeypot")`
-- `compute_score(findings) -> int`
-- `sort_findings(findings) -> list`
-- `compute_stats(findings, pending_count, ai_calls_item, honeypot_item, daily_limit, statuses) -> dict` (`by_status` only has the statuses that were read)
-- `validate_agent_args(event) -> (args, error)`
-- `trim_for_agent(finding) -> dict`
-- `to_json_safe(obj)` → Decimal to int (if integral) or float, recursively.
+- `findings.py` (contract, from the scanner): `FINDING_TYPES`, `SEVERITIES` (ordered critical → cost, also the sort order), `ACTIONS`, `SOURCES`, plus `STATUSES` and `ACTIVE_STATUSES` added here. `make_finding`, `finding_id`, `utc_now`.
+- `score.py`: `SEVERITY_POINTS`, `compute_score`, `sort_findings`, `compute_stats(findings, pending_count, ai_calls_item, honeypot_item, daily_limit, statuses)` (`by_status` only has the statuses that were read).
+- `http.py`: `is_function_url`, `http_method`, `authorized(event, expected)`, `to_json_safe`, `http_response(status, body)` (only `Content-Type`; CORS is on the Function URL), `log(level, msg, **fields)` (one JSON line). Used by `scan` too.
+- `store.py` (from the scanner): `upsert_finding`. Sets `status` and `created_at`, so scanner rows appear in `status-index`.
 
-`guardian_http.py` (pure):
-- `is_http_event(event) -> bool`
-- `http_method(event) -> str`
-- `check_secret(headers, expected) -> bool`
-- `json_response(status, body) -> dict` with `Content-Type: application/json` only (CORS is set by the Function URL).
-
-### Lambda `lambdas/findings/handler.py`
-- `handler(event, context)` routes to `_handle_http` or `_handle_agent`.
-- `_query_by_status(table, status) -> list` with pagination.
-- `_get_counter(key) -> dict | None`.
-- boto3 resources are created at module level, outside the handler, for warm-start reuse.
+### Lambda folder `lambdas/findings/`
+- `agent_view.py` (pure, only used by this Lambda): `validate_args`, `matches`, `trim`.
+- `handler.py`: `handler`, `_dashboard`, `_agent`, `_load(statuses)`, `_query_by_status(table, status)` with pagination.
 
 ### Agent trimmed finding
 ```json
@@ -111,19 +95,19 @@ The Lambda validates the same rules itself; it does not trust the model to respe
 - `ai_calls#YYYY-MM-DD` → `count`.
 - `honeypot_stats#YYYY-MM-DD` → `events`, `incidents`, `suspicious`, `ai_calls`.
 
-### Infrastructure (`infra/template.yaml`)
+### Infrastructure (single stack `infra/template.yaml`)
 - Parameters: `GuardianSecret` (`NoEcho`, `MinLength: 16`), `DailyAiCalls` (default 50), `AllowedOrigin` (default `*`, set to the Amplify domain later).
-- `FindingsTable` and `PendingActionsTable`: add `status` and `created_at` to `AttributeDefinitions` and the `status-index` GSI.
-- `SharedLayer`: `AWS::Serverless::LayerVersion`, `ContentUri: ../lambdas/shared/`, `BuildMethod: python3.12`.
-- `FindingsFunction`: `python3.12`, `CodeUri: ../lambdas/findings/`, `Handler: handler.handler`, `Layers: [!Ref SharedLayer]`, timeout 10 s, 256 MB, env vars `TABLE_FINDINGS`, `TABLE_PENDING_ACTIONS`, `TABLE_COUNTERS`, `GUARDIAN_SECRET`, `DAILY_AI_CALLS`.
-- `FunctionUrlConfig`: `AuthType: NONE`; `Cors`: `AllowOrigins: [!Ref AllowedOrigin]`, `AllowMethods: [GET]`, `AllowHeaders: [x-guardian-secret, content-type]`, `MaxAge: 300`.
-- Policies (same content as `iam/findings-policy.json`):
+- `Globals.Function`: `python3.12`, `arm64`, 256 MB, `Layers: [SharedLayer]`.
+- Tables with `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`; `status-index` GSI on `FindingsTable` and `PendingActionsTable`.
+- `SharedLayer`: `ContentUri: ../lambdas/shared/`, `BuildMethod: python3.12`, arm64.
+- `FindingsLogGroup` (`/aws/lambda/<stack>-findings`, 14 days) and `FindingsRole` (explicit, no managed policies):
   - `dynamodb:Query` on `${FindingsTable.Arn}/index/status-index` and `${PendingActionsTable.Arn}/index/status-index`.
   - `dynamodb:GetItem` on `${CountersTable.Arn}`.
-  - SAM adds `AWSLambdaBasicExecutionRole` for logs.
+  - `logs:CreateLogStream`, `logs:PutLogEvents` on its own log group only.
+- `FindingsFunction` (`<stack>-findings`): env `TABLE_FINDINGS`, `TABLE_PENDING_ACTIONS`, `TABLE_COUNTERS`, `GUARDIAN_SECRET`, `DAILY_AI_CALLS`; Function URL `AuthType: NONE`, CORS `AllowOrigins: [AllowedOrigin]`, `AllowMethods: [GET]`, `AllowHeaders: [content-type, x-guardian-secret]`, `MaxAge: 300`.
 - Outputs: `FindingsFunctionUrl`, `FindingsFunctionArn` (the agent's role will need this ARN).
 
-`iam/findings-policy.json` documents the same statements with `${...}` placeholders. The template is what gets deployed; both must stay in sync (checked by the IAM review hook).
+`iam/findings-policy.json` has the same statements with the template's `${...}` placeholders; `tests/test_findings.py` checks they are identical.
 
 ## Error Handling
 
@@ -138,8 +122,9 @@ Details go to CloudWatch Logs (without the secret or full attacker data); caller
 
 ## Testing Strategy
 
-- `tests/conftest.py`: adds `lambdas/shared` to `sys.path` (same as the Layer at runtime) and sets fake AWS credentials and region.
-- Every Lambda has a `handler.py`, so tests load it by path with `importlib` under a unique module name to avoid collisions.
+- `tests/conftest.py` (shared with the scanner): puts `lambdas/shared` and each Lambda folder on `sys.path` (same layout as Lambda), sets fake AWS credentials, loads each `handler.py` by path with `load_handler(name)`, and provides the IAM checks `assert_policy_file_matches` and `assert_role_follows_security_rules`.
 - `tests/test_findings.py`:
-  - Pure: score (empty → 100, fixed/blocked don't count, minimum 0, unknown severity), sort order, stats with and without counters, Decimal conversion, argument validation, trimming and `untrusted`.
-  - Handler with `moto` (tables with the GSI): 401 without/with wrong secret and with empty env, 405, dashboard 200 with sorted findings and only pending actions, agent with no args (top 10), agent with filters, agent invalid args, error returned as data.
+  - Pure: score (empty → 100, fixed/blocked don't count, minimum 0, unknown severity), sort order, stats with and without counters, Decimal conversion, argument validation, trimming and `untrusted`, secret check.
+  - Handler with `moto` (tables with the GSI): 401 without/with wrong secret and with empty env, 405, dashboard 200 with sorted findings and only pending actions, no CORS headers in the response, agent with no args (top 10), agent with filters, invalid args, error returned as data.
+  - Integration with the scanner: a finding written by `guardian_shared.store.upsert_finding` is listed through `status-index`.
+  - IAM: `iam/findings-policy.json` equals `FindingsRole`; only `Query` (on the indexes) and `GetItem`.

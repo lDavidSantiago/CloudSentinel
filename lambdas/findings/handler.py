@@ -1,69 +1,40 @@
 """findings Lambda: findings, score, pending actions and stats (read-only).
 
-Two callers:
-- Dashboard via Function URL (event has requestContext): needs x-guardian-secret,
-  gets the full response.
-- Investigator agent via lambda:InvokeFunction (plain JSON event with optional
-  filters): already authorized by IAM, gets a small trimmed response.
+Two kinds of caller (see "Agent tools" in .kiro/steering/tech.md):
+- Function URL (dashboard): GET with x-guardian-secret. Full response.
+- Direct invoke (investigator agent): optional filters, small trimmed response,
+  honeypot data marked untrusted, errors as data.
 
 Reads only with Query on the status-index GSI and GetItem on Counters. No Scan.
 """
 
-import logging
 import os
 from datetime import datetime, timezone
 
 import boto3
 from boto3.dynamodb.conditions import Key
 
-from guardian_findings import (
-    ACTIVE_STATUSES,
-    ALL_STATUSES,
-    compute_score,
-    compute_stats,
-    matches_filters,
-    sort_findings,
-    to_json_safe,
-    trim_for_agent,
-    validate_agent_args,
-)
-from guardian_http import check_secret, http_method, is_http_event, json_response
-
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+from agent_view import matches, trim, validate_args
+from guardian_shared.findings import ACTIVE_STATUSES, STATUSES
+from guardian_shared.http import authorized, http_method, http_response, is_function_url, log, to_json_safe
+from guardian_shared.score import compute_score, compute_stats, sort_findings
 
 STATUS_INDEX = "status-index"
 DEFAULT_DAILY_AI_CALLS = 50
 
-_dynamodb = None
 
-
-def _resource():
-    global _dynamodb
-    if _dynamodb is None:
-        _dynamodb = boto3.resource("dynamodb")
-    return _dynamodb
-
-
-def _query_by_status(table_name, status):
-    table = _resource().Table(table_name)
+def _query_by_status(table, status: str) -> list:
     kwargs = {"IndexName": STATUS_INDEX, "KeyConditionExpression": Key("status").eq(status)}
     items = []
     while True:
-        response = table.query(**kwargs)
-        items.extend(response.get("Items", []))
-        last_key = response.get("LastEvaluatedKey")
-        if not last_key:
+        resp = table.query(**kwargs)
+        items.extend(resp.get("Items", []))
+        if "LastEvaluatedKey" not in resp:
             return items
-        kwargs["ExclusiveStartKey"] = last_key
+        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
 
-def _get_counter(counter_id):
-    table = _resource().Table(os.environ["TABLE_COUNTERS"])
-    return table.get_item(Key={"counter_id": counter_id}).get("Item")
-
-
-def _daily_limit():
+def _daily_limit() -> int:
     try:
         return int(os.environ.get("DAILY_AI_CALLS", DEFAULT_DAILY_AI_CALLS))
     except ValueError:
@@ -71,91 +42,71 @@ def _daily_limit():
 
 
 def _load(statuses):
-    """Read findings for the given statuses, pending actions and today's counters."""
-    findings_table = os.environ["TABLE_FINDINGS"]
-    findings = []
-    for status in statuses:
-        findings.extend(_query_by_status(findings_table, status))
-    pending_actions = _query_by_status(os.environ["TABLE_PENDING_ACTIONS"], "pending")
+    """Findings for `statuses`, pending actions and today's counters."""
+    ddb = boto3.resource("dynamodb")
+    findings_table = ddb.Table(os.environ["TABLE_FINDINGS"])
+    findings = [f for s in statuses for f in _query_by_status(findings_table, s)]
+    pending = _query_by_status(ddb.Table(os.environ["TABLE_PENDING_ACTIONS"]), "pending")
 
+    counters = ddb.Table(os.environ["TABLE_COUNTERS"])
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    stats = compute_stats(
-        findings,
-        len(pending_actions),
-        _get_counter(f"ai_calls#{today}"),
-        _get_counter(f"honeypot_stats#{today}"),
-        _daily_limit(),
-        statuses=statuses,
-    )
-    return findings, pending_actions, stats
+    ai_calls = counters.get_item(Key={"counter_id": f"ai_calls#{today}"}).get("Item")
+    honeypot = counters.get_item(Key={"counter_id": f"honeypot_stats#{today}"}).get("Item")
+
+    stats = compute_stats(findings, len(pending), ai_calls, honeypot, _daily_limit(), statuses=statuses)
+    return findings, pending, stats
 
 
-def _handle_http(event):
-    if not check_secret(event.get("headers"), os.environ.get("GUARDIAN_SECRET", "")):
-        return json_response(401, {"error": "unauthorized"})
+def _dashboard(event) -> dict:
+    if not authorized(event, os.environ.get("GUARDIAN_SECRET", "")):
+        return http_response(401, {"error": "unauthorized"})
     if http_method(event) != "GET":
-        return json_response(405, {"error": "method not allowed"})
-
+        return http_response(405, {"error": "method not allowed"})
     try:
-        findings, pending_actions, stats = _load(ALL_STATUSES)
-    except Exception:
-        logger.exception("findings: failed to read DynamoDB")
-        return json_response(500, {"error": "internal error"})
+        findings, pending, stats = _load(STATUSES)
+    except Exception as err:  # noqa: BLE001 - never leak internals over HTTP
+        log("error", "findings failed", error=str(err)[:300])
+        return http_response(500, {"error": "internal error"})
 
-    pending_actions = sorted(pending_actions, key=lambda a: str(a.get("created_at") or ""))
-    logger.info("findings: dashboard findings=%d pending_actions=%d", len(findings), len(pending_actions))
-    return json_response(
-        200,
-        {
-            "score": compute_score(findings),
-            "findings": sort_findings(findings),
-            "pending_actions": pending_actions,
-            "stats": stats,
-        },
-    )
+    log("info", "findings", caller="function_url", findings=len(findings), pending_actions=len(pending))
+    return http_response(200, {
+        "score": compute_score(findings),
+        "findings": sort_findings(findings),
+        "pending_actions": sorted(pending, key=lambda a: str(a.get("created_at") or "")),
+        "stats": stats,
+    })
 
 
-def _handle_agent(event):
-    args, error = validate_agent_args(event)
+def _agent(event) -> dict:
+    args, error = validate_args(event)
     if error:
         return {"error": error}
 
-    statuses = list(ACTIVE_STATUSES)
-    if args.get("status") and args["status"] not in statuses:
-        statuses.append(args["status"])
-
+    # open + pending are always read (score and stats need them).
+    statuses = tuple(ACTIVE_STATUSES) + tuple(
+        s for s in (args.get("status"),) if s and s not in ACTIVE_STATUSES
+    )
     try:
-        findings, _, stats = _load(tuple(statuses))
-    except Exception:
-        logger.exception("findings: failed to read DynamoDB")
+        findings, _, stats = _load(statuses)
+    except Exception as err:  # noqa: BLE001 - agent tools return errors as data
+        log("error", "findings failed", error=str(err)[:300])
         return {"error": "internal error"}
 
-    if "status" in args:
-        candidates = findings
-    else:
-        candidates = [f for f in findings if f.get("status") in ACTIVE_STATUSES]
-    matching = sort_findings([f for f in candidates if matches_filters(f, args)])
-    selected = [trim_for_agent(f) for f in matching[: args["limit"]]]
+    candidates = findings if "status" in args else [f for f in findings if f.get("status") in ACTIVE_STATUSES]
+    matching = sort_findings([f for f in candidates if matches(f, args)])
+    selected = [trim(f) for f in matching[: args["limit"]]]
 
-    logger.info("findings: agent matching=%d returned=%d", len(matching), len(selected))
-    return to_json_safe(
-        {
-            "score": compute_score(findings),
-            "stats": stats,
-            "total_matching": len(matching),
-            "findings": selected,
-            "untrusted": any(f.get("untrusted") for f in selected),
-        }
-    )
+    log("info", "findings", caller="direct", matching=len(matching), returned=len(selected))
+    return to_json_safe({
+        "score": compute_score(findings),
+        "stats": stats,
+        "total_matching": len(matching),
+        "findings": selected,
+        "untrusted": any(f.get("untrusted") for f in selected),
+    })
 
 
 def handler(event, context):
-    try:
-        if is_http_event(event):
-            return _handle_http(event)
-        return _handle_agent(event)
-    except Exception:
-        logger.exception("findings: unexpected error")
-        if is_http_event(event):
-            return json_response(500, {"error": "internal error"})
-        return {"error": "internal error"}
+    if is_function_url(event):
+        return _dashboard(event)
+    return _agent(event)

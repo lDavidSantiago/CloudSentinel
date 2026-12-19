@@ -26,8 +26,9 @@ tests/                  # pytest, one file per Lambda: test_<lambda>.py
 ## Conventions
 - Each Lambda has `handler.py` with the function `handler(event, context)`.
 - Pure logic (rules, score, fingerprint) in functions without boto3, so they can be tested without AWS.
-- Shared pure code lives in `lambdas/shared/` and is deployed as the `SharedLayer` Lambda Layer. Name its modules `guardian_*.py` and import them as top-level modules (`from guardian_findings import ...`). Tests add `lambdas/shared` to `sys.path` in `tests/conftest.py`.
 - Configuration only through environment variables: `TABLE_FINDINGS`, `TABLE_PENDING_ACTIONS`, `TABLE_COUNTERS`, `HONEYPOT_LOG_GROUP`, `HONEYPOT_NACL_ID`, `PROD_INSTANCE_ID`, `NEVER_BLOCK_IPS`, `AGENT_MODEL_ID`, `EXPLAIN_MODEL_ID`, `GUARDIAN_SECRET`, `DAILY_AI_CALLS`, `KEY_AGE_DAYS`.
 - Finding type names in snake_case: `sg_open_ssh`, `sg_open_rdp`, `s3_public`, `root_no_mfa`, `old_access_key`, `ec2_idle`, `ebs_unattached`, `eip_unused`, `honeypot_attacker`.
-- HTTP responses in JSON with `Content-Type: application/json`. CORS is configured only on the Function URL in `infra/template.yaml`; never add CORS headers in the handler (they would be duplicated and the browser rejects the response).
-- No DynamoDB `Scan`. List by status with `Query` on the `status-index` GSI (Findings, PendingActions); every write must set `status` and `created_at`.
+- HTTP responses in JSON with `Content-Type: application/json`. CORS is configured only on each Function URL in `infra/template.yaml`; never add CORS headers in the handler (Lambda would send them twice and the browser rejects the response).
+- Infrastructure: a single SAM template `infra/template.yaml` with the tables, `SharedLayer` and every Lambda (arm64). Each Lambda has its own explicit `AWS::IAM::Role` and `AWS::Logs::LogGroup`, identical to `iam/<lambda>-policy.json` (a test checks it). Tables use `DeletionPolicy: Retain`.
+- Shared code is the package `lambdas/shared/guardian_shared/` (deployed as `SharedLayer`): finding format and constants (`findings.py`), score and stats (`score.py`), caller/HTTP helpers (`http.py`), DynamoDB writes (`store.py`). Code used by one Lambda only stays in that Lambda's folder, with a module name unique across Lambdas.
+- No DynamoDB `Scan` in Lambdas. List by status with `Query` on the `status-index` GSI (Findings, PendingActions); every write must set `status` and `created_at`.

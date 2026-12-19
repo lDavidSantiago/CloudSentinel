@@ -4,17 +4,30 @@
     {
       "Sid": "QueryStatusIndexes",
       "Effect": "Allow",
-      "Action": ["dynamodb:Query"],
+      "Action": [
+        "dynamodb:Query"
+      ],
       "Resource": [
-        "${FindingsTableArn}/index/status-index",
-        "${PendingActionsTableArn}/index/status-index"
+        "${FindingsTable.Arn}/index/status-index",
+        "${PendingActionsTable.Arn}/index/status-index"
       ]
     },
     {
       "Sid": "ReadTodayCounters",
       "Effect": "Allow",
-      "Action": ["dynamodb:GetItem"],
-      "Resource": ["${CountersTableArn}"]
+      "Action": [
+        "dynamodb:GetItem"
+      ],
+      "Resource": "${CountersTable.Arn}"
+    },
+    {
+      "Sid": "WriteOwnLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-findings:*"
     }
   ]
 }

@@ -3,7 +3,13 @@ version = 0.1
 [default.global.parameters]
 stack_name = "cloudsentinel-data"
 
+# Single stack: tables, SharedLayer and every Lambda (template.yaml).
+#   sam build
+#   sam deploy --parameter-overrides GuardianSecret=<value>
+# Never write GuardianSecret in this file.
+
 [default.deploy.parameters]
+region = "us-east-1"
 resolve_s3 = true
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
