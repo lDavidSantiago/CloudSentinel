@@ -6,7 +6,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from conftest import ROOT
+from conftest import ROOT, assert_policy_file_matches, assert_role_follows_security_rules
 
 SCAN_DIR = ROOT / "lambdas" / "scan"
 

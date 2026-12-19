@@ -5,7 +5,12 @@
   "version": "1",
   "when": {
     "type": "fileEdited",
-    "patterns": ["lambdas/investigate/prompts/**", "lambdas/collector/**/*.py"]
+    "patterns": [
+      "agent/guardian/prompts.py",
+      "agent/guardian/deep.py",
+      "lambdas/agent_tools/**/*.py",
+      "lambdas/collector/**/*.py"
+    ]
   },
   "then": {
     "type": "askAgent",

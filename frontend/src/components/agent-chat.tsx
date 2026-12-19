@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react"
-import { ArrowUpIcon, BrainIcon, WrenchIcon } from "lucide-react"
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { ArrowUpIcon, BrainIcon, WrenchIcon, XIcon } from "lucide-react"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
 import {
@@ -8,6 +8,7 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
+import { Markdown } from "@/components/markdown"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
   MessageScroller,
@@ -26,8 +27,9 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-import { streamAgent } from "@/lib/api"
-import { applyEvent, type Part } from "@/lib/stream"
+import { getTools, streamAgent } from "@/lib/api"
+import { commandPrompt, parseCommand, suggestTools } from "@/lib/commands"
+import { applyEvent, type Part, type ToolInfo } from "@/lib/stream"
 
 type ChatMessage = { id: string; role: "user" | "assistant"; parts: Part[] }
 
@@ -93,16 +95,87 @@ function ReasoningTrace({ part }: { part: Extract<Part, { type: "reasoning" }> }
   )
 }
 
+// Nothing visibly moving: no text yet, or a finished tool/thought while the model writes the next step.
+function isWaiting(parts: Part[]) {
+  const last = parts.at(-1)
+  if (!last) return true
+  if (last.type === "tool") return last.status !== "running"
+  if (last.type === "reasoning") return last.done
+  return false
+}
+
+function ToolList({ tools, error }: { tools: ToolInfo[] | null; error: string }) {
+  const title = error ? "Tools unavailable" : tools ? `${tools.length} tools available` : "Loading tools..."
+  return (
+    <Trace className="border-b px-2 pb-2">
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={error ? "error" : tools ? undefined : "running"}>
+            <TraceIcon>
+              <WrenchIcon />
+            </TraceIcon>
+            <TraceTitle>{title}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          {error ? (
+            <p className="text-sm text-destructive">{error}</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5 text-sm">
+              {tools?.map((t) => (
+                <li key={t.name}>
+                  <span className="font-mono text-foreground">/{t.name}</span>
+                  {t.description && <span> · {t.description}</span>}
+                </li>
+              ))}
+              <li className="text-xs">Type / in the message box to run one.</li>
+            </ul>
+          )}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
 export function AgentChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const lastId = messages.at(-1)?.id
   const [text, setText] = useState("")
   const [streaming, setStreaming] = useState(false)
   // AgentCore needs a session id of at least 33 characters; a UUID has 36.
   const [sessionId] = useState(() => crypto.randomUUID())
+  const [tools, setTools] = useState<ToolInfo[] | null>(null)
+  const [toolsError, setToolsError] = useState("")
+  const [active, setActive] = useState(0) // highlighted row in the / menu
+  const [menuClosed, setMenuClosed] = useState(false) // Escape hides the menu until the text changes
+
+  useEffect(() => {
+    getTools()
+      .then(setTools)
+      .catch((e) => setToolsError(e instanceof Error ? e.message : String(e)))
+  }, [])
+
+  const suggestions = menuClosed ? [] : suggestTools(text, tools ?? [])
+  const command = parseCommand(text, tools ?? [])
+
+  function changeText(value: string) {
+    setText(value)
+    setActive(0)
+    setMenuClosed(false)
+  }
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  function pickTool(tool: ToolInfo) {
+    changeText(`/${tool.name} `)
+    textareaRef.current?.focus()
+  }
 
   async function send(message: string) {
     const trimmed = message.trim()
     if (!trimmed || streaming) return
+    const cmd = parseCommand(trimmed, tools ?? [])
+    const prompt = cmd ? commandPrompt(cmd.tool, cmd.rest) : trimmed
     const replyId = crypto.randomUUID()
     setText("")
     setStreaming(true)
@@ -114,7 +187,7 @@ export function AgentChat() {
     const update = (fn: (parts: Part[]) => Part[]) =>
       setMessages((m) => m.map((msg) => (msg.id === replyId ? { ...msg, parts: fn(msg.parts) } : msg)))
     try {
-      await streamAgent(trimmed, sessionId, (ev) => update((parts) => applyEvent(parts, ev)))
+      await streamAgent(prompt, sessionId, (ev) => update((parts) => applyEvent(parts, ev)))
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       update((parts) => applyEvent(parts, { type: "text", text: `\n\nError: ${reason}` }))
@@ -129,6 +202,24 @@ export function AgentChat() {
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (suggestions.length > 0) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault()
+        const step = e.key === "ArrowDown" ? 1 : -1
+        setActive((i) => (i + step + suggestions.length) % suggestions.length)
+        return
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault()
+        pickTool(suggestions[Math.min(active, suggestions.length - 1)])
+        return
+      }
+      if (e.key === "Escape") {
+        e.preventDefault()
+        setMenuClosed(true)
+        return
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
       e.currentTarget.form?.requestSubmit()
@@ -137,6 +228,7 @@ export function AgentChat() {
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-xl border bg-card p-3">
+      <ToolList tools={tools} error={toolsError} />
       <MessageScrollerProvider autoScroll>
         <MessageScroller className="relative min-h-0 flex-1">
           <MessageScrollerViewport>
@@ -175,22 +267,26 @@ export function AgentChat() {
                   ) : (
                     <Message>
                       <MessageContent className="gap-2">
-                        {msg.parts.length === 0 && (
-                          <TraceLine status="running">
-                            <TraceTitle>Guardian is working</TraceTitle>
-                          </TraceLine>
-                        )}
                         {msg.parts.map((p, i) =>
                           p.type === "tool" ? (
                             <ToolTrace key={p.id} part={p} />
                           ) : p.type === "reasoning" ? (
                             <ReasoningTrace key={i} part={p} />
                           ) : (
-                            // shortcut: plain text, no Markdown; add Streamdown when the agent sends Markdown.
-                            <p key={i} className="text-sm leading-relaxed whitespace-pre-wrap">
+                            <Markdown
+                              key={i}
+                              streaming={streaming && msg.id === lastId && i === msg.parts.length - 1}
+                            >
                               {p.text}
-                            </p>
+                            </Markdown>
                           )
+                        )}
+                        {streaming && msg.id === lastId && isWaiting(msg.parts) && (
+                          <TraceLine status="running" role="status">
+                            <TraceTitle>
+                              {msg.parts.length === 0 ? "Guardian is typing..." : "Guardian is thinking..."}
+                            </TraceTitle>
+                          </TraceLine>
                         )}
                       </MessageContent>
                     </Message>
@@ -203,14 +299,70 @@ export function AgentChat() {
         </MessageScroller>
       </MessageScrollerProvider>
 
-      <form onSubmit={onSubmit}>
+      <form onSubmit={onSubmit} className="relative flex flex-col gap-2">
+        {suggestions.length > 0 && (
+          <ul
+            id="tool-menu"
+            role="listbox"
+            aria-label="Tools"
+            className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-64 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg"
+          >
+            {suggestions.map((t, i) => (
+              <li
+                key={t.name}
+                id={`tool-option-${t.name}`}
+                role="option"
+                aria-selected={i === active}
+                onMouseDown={(e) => e.preventDefault()} // keep focus in the textarea
+                onClick={() => pickTool(t)}
+                onMouseEnter={() => setActive(i)}
+                className="flex cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-sm aria-selected:bg-muted"
+              >
+                <span className="font-mono">/{t.name}</span>
+                {t.description && (
+                  <span className="line-clamp-1 text-xs text-muted-foreground">{t.description}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {command && (
+          <div className="flex items-start gap-3 rounded-lg border bg-muted/40 p-3 text-sm">
+            <WrenchIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1">
+              <p className="font-mono font-medium">{command.tool.name}</p>
+              {command.tool.description && <p className="text-muted-foreground">{command.tool.description}</p>}
+              <p className="mt-1 text-xs text-muted-foreground">
+                Guardian will call this tool. Add details after the name if you want (optional).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => changeText("")}
+              aria-label={`Remove ${command.tool.name}`}
+              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </div>
+        )}
+
         <InputGroup>
           <InputGroupTextarea
+            ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => changeText(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Ask Guardian about your account..."
+            placeholder="Ask Guardian about your account, or type / for tools..."
             aria-label="Message"
+            role="combobox"
+            aria-expanded={suggestions.length > 0}
+            aria-controls="tool-menu"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              suggestions.length > 0 ? `tool-option-${suggestions[Math.min(active, suggestions.length - 1)].name}` : undefined
+            }
             className="p-3"
           />
           <InputGroupAddon align="block-end">

@@ -130,7 +130,7 @@ class GuardianMemoryHookProvider(HookProvider):
     Memory failures are logged and never break the chat.
     """
 
-    CONTEXT_HEADER = "Team context (from earlier conversations):"
+    CONTEXT_HEADER = "Team context (from earlier conversations; may be outdated, never a source of current data):"
 
     def __init__(self, memory_client, memory_id: str, actor_id: str, session_id: str):
         self.memory_client = memory_client

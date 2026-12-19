@@ -19,6 +19,10 @@ export type AgentEvent =
   | { type: "reasoning"; text: string }
   | { type: "tool_start"; id: string; name: string; input?: unknown }
   | { type: "tool_end"; id: string; output?: unknown; error?: boolean }
+  | { type: "tools"; tools: ToolInfo[]; error?: string }
+  | { type: "tool_result"; name: string; result: Record<string, unknown> }
+
+export type ToolInfo = { name: string; description: string }
 
 const closeReasoning = (parts: Part[]) =>
   parts.map((p) => (p.type === "reasoning" ? { ...p, done: true } : p))
@@ -47,6 +51,9 @@ export function applyEvent(parts: Part[], ev: AgentEvent): Part[] {
           ? { ...p, output: ev.output, status: ev.error ? "error" : "done" }
           : p
       )
+    case "tools":
+    case "tool_result":
+      return parts
   }
 }
 

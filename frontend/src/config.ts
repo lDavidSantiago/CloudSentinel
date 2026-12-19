@@ -4,5 +4,5 @@ export const CONFIG = {
   agentUrl: import.meta.env.VITE_AGENT_URL ?? "",
   findingsUrl: import.meta.env.VITE_FINDINGS_URL ?? "",
   secret: import.meta.env.VITE_SECRET_KEY ?? "",
-  secretHeader: "x-secret-key",
+  secretHeader: "x-guardian-secret", // must match lambdas/shared/guardian_shared/http.py
 }

@@ -48,28 +48,23 @@ Resources:
       Runtime: python3.12
       Architectures: [arm64]
       MemorySize: 256
-      Timeout: 40
+      Timeout: 60
       Environment:
         Variables:
           TABLE_FINDINGS: { 'Fn::ImportValue': !Sub '${DataStackName}-FindingsTableName' }
           TABLE_PENDING_ACTIONS: { 'Fn::ImportValue': !Sub '${DataStackName}-PendingActionsTableName' }
-          TABLE_COUNTERS: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableName' }
           CHECKS_DOCUMENT: !Ref ReadOnlyChecksDocument
           CHECK_INSTANCE_ID: !Ref CheckInstanceId
       Policies:
         - Statement:
             - Sid: ReadAndMarkFindings
               Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:Scan, dynamodb:UpdateItem]
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
               Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-FindingsTableArn' }
             - Sid: WriteProposals
               Effect: Allow
               Action: [dynamodb:PutItem]
               Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-PendingActionsTableArn' }
-            - Sid: ReadStats
-              Effect: Allow
-              Action: [dynamodb:GetItem]
-              Resource: { 'Fn::ImportValue': !Sub '${DataStackName}-CountersTableArn' }
             - Sid: RunReadOnlyChecks
               Effect: Allow
               Action: ssm:SendCommand
@@ -80,6 +75,10 @@ Resources:
               Effect: Allow
               Action: ssm:GetCommandInvocation
               Resource: '*'  # GetCommandInvocation does not support resource-level permissions
+            - Sid: DescribeAuditedInstance
+              Effect: Allow
+              Action: [ec2:DescribeInstances, ssm:DescribeInstanceInformation]
+              Resource: '*'  # Describe actions do not support resource-level permissions
 
   # ---------------------------------------------------------------------------
   # GatewayRole
@@ -103,7 +102,12 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: !GetAtt AgentToolsFunction.Arn
+                Resource:
+                  - !GetAtt AgentToolsFunction.Arn
+                  # tmko33's findings Lambda (infra/template.yaml, data stack), used as list_findings
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DataStackName}-findings'
+                  # Jh0j4n's scan Lambda (infra/template.yaml, data stack), used as run_scan
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DataStackName}-scan'
 
   # ---------------------------------------------------------------------------
   # Gateway
@@ -129,7 +133,7 @@ Resources:
     Properties:
       GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
       Name: guardian-tools
-      Description: Findings, stats and fix proposals
+      Description: Finding details, server checks, CVEs and fix proposals
       CredentialProviderConfigurations:
         - CredentialProviderType: GATEWAY_IAM_ROLE
       TargetConfiguration:
@@ -138,22 +142,6 @@ Resources:
             LambdaArn: !GetAtt AgentToolsFunction.Arn
             ToolSchema:
               InlinePayload:
-                - Name: list_findings
-                  Description: >-
-                    List findings in the AWS account, most severe first (max 10). Returns finding_id,
-                    type, resource, severity, status, action and a short summary for each.
-                  InputSchema:
-                    Type: object
-                    Properties:
-                      status:
-                        Type: string
-                        Description: 'Optional filter: open, pending, fixed or blocked'
-                      severity:
-                        Type: string
-                        Description: 'Optional filter: critical, high, medium, low or cost'
-                      limit:
-                        Type: integer
-                        Description: How many to return, 1 to 10 (default 10)
                 - Name: get_finding
                   Description: >-
                     Get one finding with its full evidence and explanation. Honeypot evidence is
@@ -169,8 +157,8 @@ Resources:
                   Description: >-
                     Run one read-only check on the team's EC2 server through SSM and return its
                     output. Checks: os_version, security_updates, upgradable_packages,
-                    key_software_versions, listening_ports, ssh_config, shell_users. Takes a few
-                    seconds. Output is marked untrusted.
+                    key_software_versions, listening_ports, ssh_config, shell_users, installed_packages.
+                    Takes a few seconds. Output is marked untrusted.
                   InputSchema:
                     Type: object
                     Properties:
@@ -178,18 +166,29 @@ Resources:
                         Type: string
                         Description: >-
                           One of os_version, security_updates, upgradable_packages,
-                          key_software_versions, listening_ports, ssh_config, shell_users
+                          key_software_versions, listening_ports, ssh_config, shell_users,
+                          installed_packages
                     Required: [check]
-                - Name: get_stats
+                - Name: get_instance
                   Description: >-
-                    Get daily numbers: honeypot events, incidents and suspicious IPs, plus AI calls
-                    and tokens used.
+                    Get the EC2 instance Guardian audits: name, state (running, stopped...), type,
+                    zone, launch time, IPs, security groups and whether the SSM agent is online.
+                  InputSchema:
+                    Type: object
+                - Name: check_cves
+                  Description: >-
+                    Find known CVEs in the packages installed on the team's EC2 server. Reads the
+                    package list over SSM and matches it against OSV.dev (Ubuntu security data).
+                    Returns the CVEs with severity, installed version and the version that fixes it,
+                    fixable ones first. Takes 5 to 20 seconds.
                   InputSchema:
                     Type: object
                     Properties:
-                      date:
+                      package:
                         Type: string
-                        Description: Day in YYYY-MM-DD format (default today, UTC)
+                        Description: >-
+                          Optional Debian source package to check alone, e.g. openssl or openssh.
+                          Leave out to check every installed package.
                 - Name: propose_fix
                   Description: >-
                     Propose fixing or blocking an open finding. Only creates a pending proposal; a
@@ -204,6 +203,83 @@ Resources:
                         Type: string
                         Description: One sentence on why, based on the evidence
                     Required: [finding_id, reason]
+
+  # ---------------------------------------------------------------------------
+  # FindingsTarget
+  # tmko33's findings Lambda (issue #2, lambdas/findings) exposed as the list_findings
+  # tool. Direct invoke = agent mode: filters, trimmed findings, score and stats.
+  # Keep the schema in sync with lambdas/findings/agent_view.py (validate_args).
+  # ---------------------------------------------------------------------------
+  FindingsTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      Name: guardian-findings
+      Description: Findings list, security score and daily stats
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DataStackName}-findings'
+            ToolSchema:
+              InlinePayload:
+                - Name: list_findings
+                  Description: >-
+                    List the account's findings, most severe first (max 10), with the security score
+                    (0-100) and today's stats: findings by severity and status, open monthly cost,
+                    pending actions, AI calls and honeypot numbers. Without filters it returns open and
+                    pending findings. Honeypot findings are marked untrusted.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      status:
+                        Type: string
+                        Description: 'Optional filter: open, pending, fixed or blocked'
+                      severity:
+                        Type: string
+                        Description: 'Optional filter: critical, high, medium, low or cost'
+                      type:
+                        Type: string
+                        Description: >-
+                          Optional filter: sg_open_ssh, sg_open_rdp, s3_public, root_no_mfa,
+                          old_access_key, ec2_idle, ebs_unattached, eip_unused or honeypot_attacker
+                      source:
+                        Type: string
+                        Description: 'Optional filter: scan or honeypot'
+                      limit:
+                        Type: integer
+                        Description: How many findings to return, 1 to 10 (default 10)
+
+  # ---------------------------------------------------------------------------
+  # ScanTarget
+  # Jh0j4n's scan Lambda (issue #1, lambdas/scan) exposed as the run_scan tool.
+  # Direct invoke = agent mode. It writes findings to Findings (UpdateItem only) and never
+  # changes AWS resources. Not given to deep_investigate, which stays read-only.
+  # ---------------------------------------------------------------------------
+  ScanTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      Name: guardian-scan
+      Description: Rescan the AWS account and refresh the findings
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DataStackName}-scan'
+            ToolSchema:
+              InlinePayload:
+                - Name: run_scan
+                  Description: >-
+                    Rescan the AWS account now and save the results as findings (today: security
+                    groups with SSH open to the internet). Returns how many findings were created or
+                    updated. It only refreshes findings; it never changes AWS resources. Use it when
+                    the user asks to scan or rescan, then call list_findings to show the results.
+                  InputSchema:
+                    Type: object
+                    Properties: {}
 
   # ---------------------------------------------------------------------------
   # ReadOnlyChecksDocument
@@ -232,6 +308,7 @@ Resources:
               - listening_ports
               - ssh_config
               - shell_users
+              - installed_packages
         mainSteps:
           - action: aws:runShellScript
             name: runCheck
@@ -247,6 +324,7 @@ Resources:
                     listening_ports) ss -tlnp ;;
                     ssh_config) sshd -T 2>/dev/null | grep -Ei '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication) ' ;;
                     shell_users) awk -F: '$7 ~ /(bash|sh)$/ {print $1}' /etc/passwd; getent group sudo ;;
+                    installed_packages) dpkg-query -W -f='${source:Package} ${source:Version}\n' | sort -u ;;
                   esac
 
   # ---------------------------------------------------------------------------

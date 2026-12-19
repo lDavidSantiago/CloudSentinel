@@ -59,21 +59,6 @@ def gateway_context(tool):
     return SimpleNamespace(client_context=SimpleNamespace(custom={"bedrockAgentCoreToolName": f"guardian-tools___{tool}"}))
 
 
-def test_list_findings_sorted_by_severity_and_plain_numbers(tools):
-    handler, _ = tools
-    out = handler.handler({}, gateway_context("list_findings"))["result"]
-    assert out["total"] == 3
-    assert [f["severity"] for f in out["findings"]] == ["critical", "high", "cost"]
-    assert out["findings"][2]["monthly_cost"] == 4.5
-
-
-def test_list_findings_filters_and_rejects_bad_status(tools):
-    handler, _ = tools
-    out = handler.handler({"severity": "high"}, gateway_context("list_findings"))["result"]
-    assert [f["finding_id"] for f in out["findings"]] == ["sg_open_ssh#sg-0abc123"]
-    assert "error" in handler.handler({"status": "deleted"}, gateway_context("list_findings"))["result"]
-
-
 def test_get_finding_marks_and_truncates_honeypot_data(tools):
     handler, _ = tools
     out = handler.handler({"finding_id": "honeypot_attacker#203.0.113.45"}, gateway_context("get_finding"))["result"]
@@ -111,17 +96,23 @@ def test_propose_fix_refuses_manual_findings(tools):
     assert ddb.Table("PendingActions").scan()["Count"] == 0
 
 
-def test_get_stats_and_console_tool_fallback(tools):
+def test_console_tool_fallback_without_gateway_context(tools):
     handler, _ = tools
-    out = handler.handler({"tool": "get_stats", "date": "2026-12-19"}, None)["result"]
-    assert out["honeypot_stats"]["events"] == 12480
+    out = handler.handler({"tool": "get_finding", "finding_id": "sg_open_ssh#sg-0abc123"}, None)["result"]
+    assert out["finding_id"] == "sg_open_ssh#sg-0abc123"
+
+
+def test_removed_tools_are_gone(tools):
+    """list_findings and get_stats now come from the findings Lambda (lambdas/findings)."""
+    handler, _ = tools
+    assert "list_findings" not in handler.TOOLS and "get_stats" not in handler.TOOLS
 
 
 def test_unknown_tool_and_internal_errors_are_returned_as_data(tools, monkeypatch):
     handler, _ = tools
     assert "unknown tool" in handler.handler({}, gateway_context("delete_everything"))["result"]["error"]
     monkeypatch.setattr(handler, "TABLE_FINDINGS", "Missing")
-    assert "failed" in handler.handler({}, gateway_context("list_findings"))["result"]["error"]
+    assert "failed" in handler.handler({"finding_id": "sg_open_ssh#sg-0abc123"}, gateway_context("get_finding"))["result"]["error"]
 
 
 class FakeSsm:
@@ -177,3 +168,123 @@ def test_server_checks_match_ssm_document(tools):
     handler, _ = tools
     doc = yaml.safe_load((Path(__file__).resolve().parents[1] / "ssm" / "Guardian-ReadOnlyChecks.yaml").read_text())
     assert list(handler.SERVER_CHECKS) == doc["parameters"]["check"]["allowedValues"]
+
+
+OSV_LESS = {
+    "id": "UBUNTU-CVE-2024-32487",
+    "details": "less through 653 allows OS command execution via a newline character in the name of a file",
+    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H"},
+                 {"type": "Ubuntu", "score": "medium"}],
+    "affected": [{"package": {"name": "less", "ecosystem": "Ubuntu:24.04:LTS"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "590-2ubuntu2.1"}]}]}],
+}
+OSV_OPENSSL = {
+    "id": "UBUNTU-CVE-2026-1", "details": "openssl issue without a fix yet",
+    "severity": [{"type": "Ubuntu", "score": "high"}],
+    "affected": [{"package": {"name": "openssl", "ecosystem": "Ubuntu:24.04:LTS"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}],
+}
+
+
+def fake_osv(calls):
+    def osv(path, body=None, **kw):
+        calls.append(path)
+        if path == "querybatch":
+            by_name = {
+                "less": [{"id": "UBUNTU-CVE-2024-32487"}, {"id": "USN-6756-1"}],
+                "openssl": [{"id": "UBUNTU-CVE-2026-1"}],
+            }
+            unfixed = {"openssl": [{"id": "UBUNTU-CVE-2026-1"}]}  # still affects the newest version
+            source = lambda q: unfixed if q["version"] == "99999:0" else by_name
+            return {"results": [{"vulns": source(q).get(q["package"]["name"], [])} for q in body["queries"]]}
+        return {"vulns/UBUNTU-CVE-2024-32487": OSV_LESS, "vulns/UBUNTU-CVE-2026-1": OSV_OPENSSL}[path]
+    return osv
+
+
+PACKAGES = "less 590-2ubuntu2\nopenssl 3.0.13-0ubuntu3.18\nzlib 1:1.3.dfsg-3.1ubuntu2\nnot a package line\n"
+
+
+def test_parse_packages_skips_odd_lines():
+    import handler
+
+    assert handler.parse_packages(PACKAGES + "evil;rm -rf / 1.0\n") == {
+        "less": "590-2ubuntu2", "openssl": "3.0.13-0ubuntu3.18", "zlib": "1:1.3.dfsg-3.1ubuntu2",
+    }
+
+
+def test_check_cves_lists_fixable_first_and_skips_usn_records(tools, monkeypatch):
+    handler, _ = tools
+    calls = []
+    monkeypatch.setattr(handler, "_ssm", FakeSsm(["Success"], output=PACKAGES))
+    monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "i-0123456789abcdef0")
+    monkeypatch.setattr(handler, "_osv", fake_osv(calls))
+    monkeypatch.setattr(handler, "CHECK_WAIT_SECONDS", 1)
+    out = handler.handler({}, gateway_context("check_cves"))["result"]
+    assert out["packages_scanned"] == 3 and out["total_cves"] == 2 and out["fixable_cves"] == 1
+    assert out["fixable_packages"] == ["less"] and out["cves_without_fix_yet"] == 1
+    first = out["cves"][0]
+    assert first == {
+        "cve": "CVE-2024-32487", "url": "https://ubuntu.com/security/CVE-2024-32487", "package": "less", "installed": "590-2ubuntu2", "fixed_in": "590-2ubuntu2.1",
+        "fix_available": True, "severity": "medium",
+        "cvss": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H", "details": first["details"],
+    }
+    assert out["cves"][1]["fix_available"] is False and out["untrusted"] is True
+    assert "vulns/USN-6756-1" not in calls
+
+
+def test_check_cves_single_package_and_bad_input(tools, monkeypatch):
+    handler, _ = tools
+    monkeypatch.setattr(handler, "_ssm", FakeSsm(["Success"], output=PACKAGES))
+    monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "i-0123456789abcdef0")
+    monkeypatch.setattr(handler, "_osv", fake_osv([]))
+    assert handler.check_cves("less")["total_cves"] == 1
+    assert "not installed" in handler.check_cves("nginx")["error"]
+    assert "error" in handler.check_cves("less; id")
+
+
+def test_check_cves_reports_osv_outage_as_data(tools, monkeypatch):
+    import urllib.error
+
+    handler, _ = tools
+    monkeypatch.setattr(handler, "_ssm", FakeSsm(["Success"], output=PACKAGES))
+    monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "i-0123456789abcdef0")
+
+    def down(path, body=None, **kw):
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(handler, "_osv", down)
+    assert "OSV.dev lookup failed" in handler.check_cves()["error"]
+
+
+def test_cve_url_only_for_valid_ids(tools):
+    handler, _ = tools
+    assert handler.cve_url("CVE-2024-32487") == "https://ubuntu.com/security/CVE-2024-32487"
+    for bad in ("CVE-2024-1", "USN-6756-1", "CVE-2024-1234/../x", "javascript:alert(1)"):
+        assert handler.cve_url(bad) is None
+
+
+def test_get_instance_describes_the_audited_server(tools, monkeypatch):
+    handler, _ = tools
+    ec2 = boto3.client("ec2", region_name="us-east-1")
+    image = ec2.describe_images()["Images"][0]["ImageId"]
+    inst = ec2.run_instances(
+        ImageId=image, MinCount=1, MaxCount=1, InstanceType="t3.micro",
+        TagSpecifications=[{"ResourceType": "instance", "Tags": [{"Key": "Name", "Value": "prod-web"}]}],
+    )["Instances"][0]
+    monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", inst["InstanceId"])
+
+    class FakeSsmInfo:  # moto does not implement describe_instance_information
+        def describe_instance_information(self, **_):
+            return {"InstanceInformationList": [
+                {"PingStatus": "Online", "PlatformName": "Ubuntu", "PlatformVersion": "24.04", "AgentVersion": "3.3"}
+            ]}
+
+    monkeypatch.setattr(handler, "_ssm", FakeSsmInfo())
+    out = handler.handler({}, gateway_context("get_instance"))["result"]
+    assert out["ssm"]["ping_status"] == "Online" and out["ssm"]["platform"] == "Ubuntu 24.04"
+    assert out["instance_id"] == inst["InstanceId"] and out["name"] == "prod-web"
+    assert out["state"] == "running" and out["instance_type"] == "t3.micro"
+    assert out["honeypot"] is False and isinstance(out["security_groups"], list)
+
+    monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "")
+    assert "error" in handler.get_instance()

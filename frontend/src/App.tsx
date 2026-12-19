@@ -16,7 +16,7 @@ const useIsDesktop = () =>
   )
 
 export default function App() {
-  const fake = [!CONFIG.findingsUrl && "findings", !CONFIG.agentUrl && "agent"].filter(Boolean)
+  const fake = [!CONFIG.agentUrl && "agent"].filter(Boolean) // findings are always real (DynamoDB)
   const usingFakeData = fake.length > 0
   const isDesktop = useIsDesktop()
   const panelRef = usePanelRef()

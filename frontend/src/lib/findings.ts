@@ -1,0 +1,75 @@
+// Turn the list_findings tool result into what the findings panel shows. Pure, so `node --test` can run it.
+// Works with both versions of the tool: the old agent_tools Lambda ({total, findings}) and the
+// findings Lambda ({score, stats, total_matching, findings}).
+
+export type Severity = "critical" | "high" | "medium" | "low" | "cost"
+
+export type PanelFinding = {
+  finding_id: string
+  source: string
+  type: string
+  resource: string
+  resource_name?: string | null
+  severity: Severity
+  monthly_cost: number | null
+  summary: string | null
+  action: string
+  status: string
+  created_at: string
+}
+
+export type PanelData = {
+  score: number
+  total: number
+  findings: PanelFinding[]
+  stats: Record<string, number>
+}
+
+// product.md: start at 100, subtract per open or pending finding, minimum 0.
+const PENALTY: Record<string, number> = { critical: 25, high: 15, medium: 8, low: 3, cost: 5 }
+
+export function computeScore(findings: { severity: string; status: string }[]): number {
+  const lost = findings
+    .filter((f) => f.status === "open" || f.status === "pending")
+    .reduce((sum, f) => sum + (PENALTY[f.severity] ?? 0), 0)
+  return Math.max(0, 100 - lost)
+}
+
+export function toPanelData(result: Record<string, unknown>): PanelData {
+  const raw = Array.isArray(result.findings) ? (result.findings as Record<string, unknown>[]) : []
+  const findings: PanelFinding[] = raw.map((f) => ({
+    finding_id: String(f.finding_id ?? ""),
+    source: String(f.source ?? (f.type === "honeypot_attacker" ? "honeypot" : "scan")),
+    type: String(f.type ?? ""),
+    resource: String(f.resource ?? ""),
+    resource_name: typeof f.resource_name === "string" ? f.resource_name : null,
+    severity: (String(f.severity ?? "low") as Severity),
+    monthly_cost: typeof f.monthly_cost === "number" ? f.monthly_cost : f.monthly_cost != null ? Number(f.monthly_cost) : null,
+    summary:
+      typeof f.summary === "string"
+        ? f.summary
+        : typeof (f.explanation as { summary?: unknown } | null)?.summary === "string"
+          ? String((f.explanation as { summary: string }).summary)
+          : null,
+    action: String(f.action ?? ""),
+    status: String(f.status ?? ""),
+    created_at: String(f.created_at ?? ""),
+  }))
+  const total = Number(result.total_matching ?? result.total ?? findings.length)
+  const stats: Record<string, number> = {}
+  if (result.stats && typeof result.stats === "object") {
+    for (const [k, v] of Object.entries(result.stats as Record<string, unknown>)) {
+      if (typeof v === "number") stats[k] = v
+      // one level of nesting, e.g. honeypot.events -> "honeypot events"; by_* repeat the list
+      else if (v && typeof v === "object" && !k.startsWith("by_")) {
+        for (const [sub, n] of Object.entries(v as Record<string, unknown>)) {
+          if (typeof n === "number") stats[`${k} ${sub}`] = n
+        }
+      }
+    }
+  }
+  // shortcut: the old tool sends no score and at most 10 findings, so this score can be too high
+  // when there are more; the findings Lambda sends the real score.
+  const score = typeof result.score === "number" ? result.score : computeScore(findings)
+  return { score, total, findings, stats }
+}

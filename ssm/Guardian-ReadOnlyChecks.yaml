@@ -11,6 +11,7 @@ parameters:
       - listening_ports
       - ssh_config
       - shell_users
+      - installed_packages
 mainSteps:
   - action: aws:runShellScript
     name: runCheck
@@ -26,4 +27,5 @@ mainSteps:
             listening_ports) ss -tlnp ;;
             ssh_config) sshd -T 2>/dev/null | grep -Ei '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication) ' ;;
             shell_users) awk -F: '$7 ~ /(bash|sh)$/ {print $1}' /etc/passwd; getent group sudo ;;
+            installed_packages) dpkg-query -W -f='${source:Package} ${source:Version}\n' | sort -u ;;
           esac

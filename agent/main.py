@@ -13,6 +13,8 @@ Deploy:     python deploy.py deploy  (SAM stack infra/agent.yaml)
 """
 
 import contextlib
+import json
+import uuid
 
 from bedrock_agentcore.memory import MemoryClient
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -38,8 +40,62 @@ memory_client = MemoryClient(region_name=REGION) if MEMORY_ID else None
 budget = Budget()
 
 
+def tool_list() -> list[dict]:
+    """Name + first line of the description of every tool the chat agent can use (no model call)."""
+    gateway = make_gateway_client(GATEWAY_URL) if GATEWAY_URL else None
+    with gateway if gateway else contextlib.nullcontext():
+        tools = gateway_tools(gateway) if gateway else []
+        read_only = [t for t in tools if t.tool_name in READ_ONLY_TOOLS]
+        tools = [*tools, make_deep_investigate(read_only, budget)]
+        return [
+            {"name": t.tool_name, "description": (t.tool_spec.get("description") or "").strip().split("\n")[0][:200]}
+            for t in tools
+        ]
+
+
+# Read-only tools the dashboard may call directly (no model, no AI budget). Never propose_fix.
+DASHBOARD_TOOLS = {"get_instance", "list_findings"}
+
+
+def dashboard_tool(name: str, args: dict) -> dict:
+    """Call one allow-listed Gateway tool and return its result dict."""
+    if name not in DASHBOARD_TOOLS:
+        return {"error": f"{name} is not available to the dashboard"}
+    if not GATEWAY_URL:
+        return {"error": "GATEWAY_URL not set"}
+    gateway = make_gateway_client(GATEWAY_URL)
+    with gateway:
+        full_name = next(
+            (t.tool_name for t in gateway.list_tools_sync() if t.tool_name.split("___", 1)[-1] == name), None
+        )
+        if full_name is None:
+            return {"error": f"{name} tool is not deployed"}
+        result = gateway.call_tool_sync(f"dashboard-{uuid.uuid4()}", full_name, args)
+    text = "".join(c.get("text", "") for c in result.get("content", []))
+    data = json.loads(text) if text else {}
+    return data.get("result", data) if isinstance(data, dict) else {"error": "unexpected tool output"}
+
+
 @app.entrypoint
 async def invoke(payload: dict, context=None):
+    if (payload or {}).get("action") == "tool":
+        name = str(payload.get("name") or "")
+        args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+        try:
+            yield {"type": "tool_result", "name": name, "result": dashboard_tool(name, args)}
+        except Exception:
+            logger.exception("dashboard tool %s failed", name[:50])
+            yield {"type": "tool_result", "name": name, "result": {"error": f"could not run {name[:50]}"}}
+        return
+
+    if (payload or {}).get("action") == "list_tools":
+        try:
+            yield {"type": "tools", "tools": tool_list()}
+        except Exception:
+            logger.exception("list_tools failed")
+            yield {"type": "tools", "tools": [], "error": "could not load tools"}
+        return
+
     try:
         request = ChatRequest(message=(payload or {}).get("message"))
     except ValidationError as exc:

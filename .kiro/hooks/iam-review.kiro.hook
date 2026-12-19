@@ -5,10 +5,13 @@
   "version": "1",
   "when": {
     "type": "fileEdited",
-    "patterns": ["iam/**/*.json"]
+    "patterns": [
+      "iam/**/*.json",
+      "infra/**/*.yaml"
+    ]
   },
   "then": {
     "type": "askAgent",
-    "prompt": "Review the modified IAM policy against .kiro/steering/security.md. Flag: wildcard actions, Resource '*' on actions other than Describe/List, any shell access (ssm:StartSession, AWS-RunShellScript, ec2-instance-connect), write permissions in Lambdas other than 'fix', and resources broader than necessary. Reply with a short list: OK or PROBLEM + how to fix it. Don't edit the file without asking."
+    "prompt": "Review the IAM policies in the modified file (JSON policies in iam/ or IAM roles and policies inside the CloudFormation/SAM templates in infra/) against .kiro/steering/security.md. Flag: wildcard actions, Resource '*' on actions other than Describe/List, any shell access (ssm:StartSession, AWS-RunShellScript, ec2-instance-connect), write permissions in Lambdas other than 'fix', and resources broader than necessary. Reply with a short list: OK or PROBLEM + how to fix it. Don't edit the file without asking."
   }
 }

@@ -1,29 +1,7 @@
 import { CONFIG } from "@/config"
-import { FAKE_FINDINGS, fakeAgentStream } from "@/lib/fixtures"
-import { parseSse, type AgentEvent } from "@/lib/stream"
-
-export type Severity = "critical" | "high" | "medium" | "low" | "cost"
-
-// Finding contract from .kiro/steering/tech.md
-export type Finding = {
-  finding_id: string
-  source: "scan" | "honeypot"
-  type: string
-  resource: string
-  severity: Severity
-  monthly_cost: number | null
-  explanation?: { summary: string; risk: string; fix_steps: string }
-  action: "fix" | "block" | "manual"
-  status: "open" | "pending" | "fixed" | "blocked"
-  created_at: string
-}
-
-export type FindingsResponse = {
-  score: number
-  findings: Finding[]
-  pending_actions: unknown[]
-  stats: Record<string, number>
-}
+import { FAKE_TOOLS, fakeAgentStream } from "@/lib/fixtures"
+import { toPanelData, type PanelData } from "@/lib/findings"
+import { parseSse, type AgentEvent, type ToolInfo } from "@/lib/stream"
 
 const headers = () => ({ [CONFIG.secretHeader]: CONFIG.secret })
 
@@ -31,11 +9,66 @@ async function failMessage(res: Response) {
   return res.status === 401 ? "Wrong secret key (401)." : `Request failed (${res.status}).`
 }
 
-export async function getFindings(): Promise<FindingsResponse> {
-  if (!CONFIG.findingsUrl) return FAKE_FINDINGS
-  const res = await fetch(CONFIG.findingsUrl, { headers: headers() })
+// Run one read-only tool through the agent without the model: {"action": "tool", "name", "args"}.
+async function callTool(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  if (!CONFIG.agentUrl) throw new Error("No agent configured (VITE_AGENT_URL).")
+  const res = await fetch(CONFIG.agentUrl, {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "tool", name, args }),
+  })
   if (!res.ok) throw new Error(await failMessage(res))
-  return res.json()
+  const event = parseSse((await res.text()) + "\n\n").events.find((e) => e.type === "tool_result")
+  if (!event || event.type !== "tool_result") throw new Error(`The agent sent no ${name} result. Restart the agent.`)
+  if (typeof event.result.error === "string") throw new Error(event.result.error)
+  return event.result
+}
+
+// Findings come from DynamoDB: through the findings Lambda URL when it is set, otherwise
+// through the agent's list_findings tool. There is no fake data.
+export async function getFindings(): Promise<PanelData> {
+  if (CONFIG.findingsUrl) {
+    const res = await fetch(CONFIG.findingsUrl, { headers: headers() })
+    if (!res.ok) throw new Error(await failMessage(res))
+    return toPanelData(await res.json())
+  }
+  return toPanelData(await callTool("list_findings", { limit: 10 }))
+}
+
+// The audited EC2 instance (get_instance tool).
+export type Instance = {
+  instance_id: string
+  name: string | null
+  state: string | null
+  instance_type: string | null
+  availability_zone: string | null
+  launch_time: string | null
+  platform: string | null
+  architecture: string | null
+  public_ip: string | null
+  private_ip: string | null
+  security_groups: { id: string; name: string }[]
+  honeypot: boolean
+  ssm: { ping_status?: string; last_ping?: string; platform?: string; agent_version?: string; error?: string } | null
+}
+
+export async function getInstance(): Promise<Instance> {
+  return (await callTool("get_instance")) as Instance
+}
+
+// Same endpoint as the chat: {"action": "list_tools"} answers without calling the model.
+export async function getTools(): Promise<ToolInfo[]> {
+  if (!CONFIG.agentUrl) return FAKE_TOOLS
+  const res = await fetch(CONFIG.agentUrl, {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "list_tools" }),
+  })
+  if (!res.ok) throw new Error(await failMessage(res))
+  const event = parseSse((await res.text()) + "\n\n").events.find((e) => e.type === "tools")
+  if (!event || event.type !== "tools") throw new Error("The agent sent no tool list.")
+  if (event.error) throw new Error(event.error)
+  return event.tools
 }
 
 export async function streamAgent(

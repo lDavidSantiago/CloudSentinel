@@ -14,7 +14,7 @@ from guardian.logging_setup import logger
 from guardian.models import DeepInvestigateInput, Usage
 from guardian.prompts import DEEP_SYSTEM_PROMPT
 
-READ_ONLY_TOOLS = {"list_findings", "get_finding", "get_stats", "run_server_check"}
+READ_ONLY_TOOLS = {"list_findings", "get_finding", "run_server_check", "get_instance", "check_cves"}
 
 
 def make_deep_investigate(read_only_tools: list, budget: Budget):
