@@ -4,9 +4,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Same layout as Lambda: the function code at the root, the layer in /opt/python.
+# The layer, as in Lambda's /opt/python. Lambda code is loaded by file path in each test
+# (several Lambdas have a module called handler.py, so they must not share sys.path).
 sys.path.insert(0, str(ROOT / "lambdas" / "shared"))
-sys.path.insert(0, str(ROOT / "lambdas" / "scan"))
 
 # Fake credentials so boto3 never touches a real account.
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")

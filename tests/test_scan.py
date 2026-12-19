@@ -1,13 +1,29 @@
+import importlib.util
 import json
+import sys
 
 import boto3
 import pytest
 from cfnlint.decode import decode
 from moto import mock_aws
 
-import checks
-import handler
 from conftest import ROOT
+
+SCAN_DIR = ROOT / "lambdas" / "scan"
+
+
+def _load(module_name, path):
+    """Load a Lambda module by path under a unique name (other Lambdas also have handler.py)."""
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# handler.py does "from checks import ...", so checks is registered first under that name.
+checks = _load("checks", SCAN_DIR / "checks.py")
+handler = _load("scan_handler", SCAN_DIR / "handler.py")
 
 TABLE = "Findings"
 SECRET = "test-secret-value-1234"
