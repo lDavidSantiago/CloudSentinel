@@ -1,0 +1,5 @@
+# Local development and tests only (not deployed).
+boto3==1.45.5
+moto[ec2,dynamodb]==5.2.7
+pytest==9.2.0
+cfn-lint==1.64.0

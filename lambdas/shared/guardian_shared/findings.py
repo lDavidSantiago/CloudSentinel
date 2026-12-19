@@ -1,0 +1,72 @@
+"""Finding format (contract in .kiro/steering/tech.md). Pure logic, no boto3."""
+
+from datetime import datetime, timezone
+
+FINDING_TYPES = (
+    "sg_open_ssh",
+    "sg_open_rdp",
+    "s3_public",
+    "root_no_mfa",
+    "old_access_key",
+    "ec2_idle",
+    "ebs_unattached",
+    "eip_unused",
+    "honeypot_attacker",
+)
+
+SEVERITIES = ("critical", "high", "medium", "low", "cost")
+ACTIONS = ("fix", "block", "manual")
+SOURCES = ("scan", "honeypot")
+
+
+def utc_now() -> str:
+    """Current time as ISO 8601 UTC with a trailing Z, e.g. 2026-12-19T19:40:00Z."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def finding_id(finding_type: str, resource: str) -> str:
+    """Idempotent key: re-running a scan updates the same row."""
+    return f"{finding_type}#{resource}"
+
+
+def make_finding(
+    *,
+    finding_type: str,
+    resource: str,
+    severity: str,
+    action: str,
+    evidence: dict,
+    source: str = "scan",
+    resource_name: str | None = None,
+    monthly_cost=None,
+) -> dict:
+    """Build a new open finding. Use Decimal (not float) for monthly_cost."""
+    if finding_type not in FINDING_TYPES:
+        raise ValueError(f"unknown finding type: {finding_type}")
+    if severity not in SEVERITIES:
+        raise ValueError(f"unknown severity: {severity}")
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action: {action}")
+    if source not in SOURCES:
+        raise ValueError(f"unknown source: {source}")
+    if isinstance(monthly_cost, float):
+        raise TypeError("monthly_cost must be Decimal, not float")
+
+    now = utc_now()
+    return {
+        "finding_id": finding_id(finding_type, resource),
+        "source": source,
+        "type": finding_type,
+        "resource": resource,
+        "resource_name": resource_name,
+        "severity": severity,
+        "monthly_cost": monthly_cost,
+        "evidence": evidence,
+        "explanation": None,
+        "action": action,
+        "status": "open",
+        "created_at": now,
+        "updated_at": now,
+        "fixed_at": None,
+        "approved_by": None,
+    }

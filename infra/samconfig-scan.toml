@@ -1,0 +1,18 @@
+version = 0.1
+
+# Scanner stack. Deploy the data stack (template.yaml) first.
+#   sam build --template-file scan.yaml --config-file samconfig-scan.toml
+#   sam deploy --config-file samconfig-scan.toml --parameter-overrides GuardianSecret=<value>
+# Never write GuardianSecret in this file.
+
+[default.global.parameters]
+stack_name = "cloudsentinel-scan"
+
+[default.build.parameters]
+template_file = "scan.yaml"
+
+[default.deploy.parameters]
+region = "us-east-1"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
