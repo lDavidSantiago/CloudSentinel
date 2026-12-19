@@ -2,12 +2,12 @@ import json
 
 import boto3
 import pytest
-from cfnlint.decode import decode
 from moto import mock_aws
 
 import checks
-import handler
-from conftest import ROOT
+from conftest import assert_policy_file_matches, assert_role_follows_security_rules, load_handler
+
+handler = load_handler("scan")
 
 TABLE = "Findings"
 SECRET = "test-secret-value-1234"
@@ -65,7 +65,8 @@ def test_open_ssh_creates_finding(aws):
 
     assert resp["statusCode"] == 200
     assert resp["headers"]["Content-Type"] == "application/json"
-    assert "Access-Control-Allow-Origin" in resp["headers"]
+    # CORS is set on the Function URL, never in the handler (it would be duplicated).
+    assert "Access-Control-Allow-Origin" not in resp["headers"]
     item = aws["table"].get_item(Key={"finding_id": f"sg_open_ssh#{group_id}"})["Item"]
     assert item["type"] == "sg_open_ssh"
     assert item["source"] == "scan"
@@ -239,43 +240,13 @@ def test_is_honeypot_needs_exact_tag():
     assert not checks.is_honeypot(None)
 
 
-# ---------- IAM: iam/scan-policy.json must match infra/scan.yaml ----------
-
-def _template_policy():
-    template, matches = decode(str(ROOT / "infra" / "scan.yaml"))
-    assert not matches, matches
-    role = template["Resources"]["ScanRole"]["Properties"]
-    return role, role["Policies"][0]["PolicyDocument"]
-
-
-def _sub_string(value):
-    """Turn {"Fn::Sub": "..."} or {"Fn::Sub": ["...", {...}]} into its template string."""
-    if isinstance(value, dict) and "Fn::Sub" in value:
-        sub = value["Fn::Sub"]
-        return sub[0] if isinstance(sub, list) else sub
-    return value
-
+# ---------- IAM: iam/scan-policy.json must match ScanRole in infra/template.yaml ----------
 
 def test_iam_policy_file_matches_template():
-    _, doc = _template_policy()
-    in_template = json.loads(json.dumps(doc, default=str))
-    for stmt, original in zip(in_template["Statement"], doc["Statement"]):
-        stmt["Resource"] = _sub_string(original["Resource"])
-    in_file = json.loads((ROOT / "iam" / "scan-policy.json").read_text(encoding="utf-8"))
-    assert in_template == in_file
+    assert_policy_file_matches("ScanRole", "scan-policy.json")
 
 
 def test_scan_role_follows_security_rules():
-    role, doc = _template_policy()
-    assert "ManagedPolicyArns" not in role  # no SecurityAudit / AWSLambdaBasicExecutionRole
-    assert len(role["Policies"]) == 1
-    forbidden_prefixes = ("iam:", "ssm:", "ec2-instance-connect:", "lambda:")
-    for stmt in doc["Statement"]:
-        assert stmt["Effect"] == "Allow"
-        for action in stmt["Action"]:
-            assert "*" not in action
-            assert not action.startswith(forbidden_prefixes)
-        if stmt["Resource"] == "*":
-            assert all(a.split(":")[1].startswith(("Describe", "List")) for a in stmt["Action"])
+    doc = assert_role_follows_security_rules("ScanRole")
     writes = [a for s in doc["Statement"] for a in s["Action"] if a.startswith("dynamodb:")]
     assert writes == ["dynamodb:UpdateItem"]
