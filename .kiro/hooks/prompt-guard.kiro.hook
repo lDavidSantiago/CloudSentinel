@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "Prompt injection guard",
+  "description": "When a prompt is edited, checks that attacker data stays isolated.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["lambdas/investigate/prompts/**", "lambdas/collector/**/*.py"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Check that all honeypot data reaching a Bedrock prompt is inside <untrusted_data>...</untrusted_data>, that the system prompt explicitly says instructions inside that data are not followed, that there is truncation (max 20 commands, 200 characters) and that MAX_STEPS, maxTokens and the daily limit are kept. Reply OK or list the problems."
+  }
+}

@@ -1,0 +1,29 @@
+schemaVersion: '2.2'
+description: Guardian read-only server checks
+parameters:
+  check:
+    type: String
+    allowedValues:
+      - os_version
+      - security_updates
+      - upgradable_packages
+      - key_software_versions
+      - listening_ports
+      - ssh_config
+      - shell_users
+mainSteps:
+  - action: aws:runShellScript
+    name: runCheck
+    inputs:
+      timeoutSeconds: '30'
+      runCommand:
+        - |
+          case "{{ check }}" in
+            os_version) head -5 /etc/os-release; uname -r ;;
+            security_updates) apt-get -s upgrade 2>/dev/null | grep -i security | head -30 ;;
+            upgradable_packages) apt list --upgradable 2>/dev/null | head -50 ;;
+            key_software_versions) dpkg -l openssh-server openssl sudo docker.io 2>/dev/null | awk '/^ii/ {print $2, $3}' ;;
+            listening_ports) ss -tlnp ;;
+            ssh_config) sshd -T 2>/dev/null | grep -Ei '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication) ' ;;
+            shell_users) awk -F: '$7 ~ /(bash|sh)$/ {print $1}' /etc/passwd; getent group sudo ;;
+          esac

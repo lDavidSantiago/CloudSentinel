@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "Tests on Lambda save",
+  "description": "When Lambda code is saved, runs or generates its tests.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["lambdas/**/*.py"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "A Lambda file was modified. Find its test in tests/test_<lambda>.py. If it doesn't exist, create it with pytest (use moto for AWS) covering the normal case and one error case. Run that Lambda's tests and summarize what happened in 3 lines. Don't change production code unless a test reveals a clear bug, and in that case explain it."
+  }
+}

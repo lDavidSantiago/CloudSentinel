@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "IAM policy review",
+  "description": "When an IAM policy is saved, reviews it against security.md.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["iam/**/*.json"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Review the modified IAM policy against .kiro/steering/security.md. Flag: wildcard actions, Resource '*' on actions other than Describe/List, any shell access (ssm:StartSession, AWS-RunShellScript, ec2-instance-connect), write permissions in Lambdas other than 'fix', and resources broader than necessary. Reply with a short list: OK or PROBLEM + how to fix it. Don't edit the file without asking."
+  }
+}
