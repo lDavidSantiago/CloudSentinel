@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: CloudSentinel data layer (DynamoDB tables)
+
+Resources:
+  # FindingsTable
+  # Every problem Guardian found (scan + honeypot).
+  # finding_id = <type>#<resource>, so re-scans overwrite instead of duplicating.
+  FindingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: finding_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: finding_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  # ExplanationCacheTable
+  # AI explanations cached so the same thing is never explained twice.
+  # cache_key = type#<type> (scan) or fp#<fingerprint> (honeypot).
+  ExplanationCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: cache_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: cache_key
+          KeyType: HASH
+
+  # PendingActionsTable
+  # Fixes proposed by the agent, waiting for a human decision.
+  # action_id links to a finding via finding_id.
+  PendingActionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: action_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: action_id
+          KeyType: HASH
+
+  # CountersTable
+  # Budget and pitch stats: ai_calls#<date>, honeypot_stats#<date>, nacl_rules.
+  # Update with atomic ADD expressions.
+  CountersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: counter_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: counter_id
+          KeyType: HASH
+
+Outputs:
+  FindingsTableName:
+    Value: !Ref FindingsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-FindingsTableName'
+  FindingsTableArn:
+    Value: !GetAtt FindingsTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FindingsTableArn'
+  ExplanationCacheTableName:
+    Value: !Ref ExplanationCacheTable
+    Export:
+      Name: !Sub '${AWS::StackName}-ExplanationCacheTableName'
+  ExplanationCacheTableArn:
+    Value: !GetAtt ExplanationCacheTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-ExplanationCacheTableArn'
+  PendingActionsTableName:
+    Value: !Ref PendingActionsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-PendingActionsTableName'
+  PendingActionsTableArn:
+    Value: !GetAtt PendingActionsTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-PendingActionsTableArn'
+  CountersTableName:
+    Value: !Ref CountersTable
+    Export:
+      Name: !Sub '${AWS::StackName}-CountersTableName'
+  CountersTableArn:
+    Value: !GetAtt CountersTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-CountersTableArn'
