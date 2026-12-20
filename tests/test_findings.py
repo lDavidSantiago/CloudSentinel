@@ -6,25 +6,22 @@ import boto3
 import pytest
 from moto import mock_aws
 
-import importlib.util
-import sys
-
-from conftest import ROOT
-
-# Load lambdas/findings/agent_view.py by path (Lambda folders must not share sys.path,
-# since each one has a handler.py). Registered as "agent_view" so handler.py's import works too.
-_spec = importlib.util.spec_from_file_location("agent_view", ROOT / "lambdas" / "findings" / "agent_view.py")
-_agent_view = importlib.util.module_from_spec(_spec)
-sys.modules["agent_view"] = _agent_view
-_spec.loader.exec_module(_agent_view)
-
-from agent_view import trim as trim_for_agent  # noqa: E402
-from agent_view import validate_args as validate_agent_args
-from conftest import assert_policy_file_matches, assert_role_follows_security_rules, load_handler, sub_string
+from conftest import (
+    assert_policy_file_matches,
+    assert_role_follows_security_rules,
+    load_handler,
+    load_lambda_module,
+    sub_string,
+)
 from guardian_shared.findings import make_finding
 from guardian_shared.http import authorized, to_json_safe
 from guardian_shared.score import compute_score, compute_stats, sort_findings
 from guardian_shared.store import upsert_finding
+
+# handler.py does "from agent_view import ...", so agent_view is registered first.
+agent_view = load_lambda_module("findings", "agent_view")
+trim_for_agent = agent_view.trim
+validate_agent_args = agent_view.validate_args
 
 
 def check_secret(headers, expected):

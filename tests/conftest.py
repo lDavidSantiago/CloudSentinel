@@ -8,10 +8,9 @@ from cfnlint.decode import decode
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "infra" / "template.yaml"
-LAMBDAS = ("scan", "findings")
 
-# The layer, as in Lambda's /opt/python. Lambda code is loaded by file path in each test
-# (several Lambdas have a module called handler.py, so they must not share sys.path).
+# The layer, as in Lambda's /opt/python. Lambda code is NOT put on sys.path: several
+# Lambdas have a handler.py, so each one is loaded by file path with load_lambda_module().
 sys.path.insert(0, str(ROOT / "lambdas" / "shared"))
 
 # Fake credentials so boto3 never touches a real account.
@@ -22,16 +21,25 @@ os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
 os.environ.pop("AWS_PROFILE", None)
 
 
+def load_lambda_module(lambda_name: str, module: str, register_as: str | None = None):
+    """Load lambdas/<lambda_name>/<module>.py by path.
+
+    Helper modules (checks, agent_view) are registered under their own name because the
+    handler imports them as `from checks import ...`; keep those names unique across Lambdas.
+    """
+    name = register_as or module
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / "lambdas" / lambda_name / f"{module}.py")
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[name] = loaded
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
 def load_handler(lambda_name: str):
-    """Load lambdas/<name>/handler.py as module '<name>_handler' (every Lambda has a handler.py)."""
-    module_name = f"{lambda_name}_handler"
-    if module_name in sys.modules:
-        return sys.modules[module_name]
-    spec = importlib.util.spec_from_file_location(module_name, ROOT / "lambdas" / lambda_name / "handler.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
+    """lambdas/<name>/handler.py as module '<name>_handler'. Load its helper modules first."""
+    return load_lambda_module(lambda_name, "handler", register_as=f"{lambda_name}_handler")
 
 
 # ---------- IAM: iam/<lambda>-policy.json must match the role in infra/template.yaml ----------
