@@ -67,7 +67,8 @@ export function applyEvent(parts: Part[], ev: AgentEvent): Part[] {
 }
 
 // propose_fix found a change Guardian can make: the chat shows it and waits for Approve.
-export type Proposal = { action_id: string; finding_id: string; steps: string[] }
+export type OpenPort = { port: string; protocol: string; source: string; risk: string; closes: boolean }
+export type Proposal = { action_id: string; finding_id: string; group: string; open_ports: OpenPort[]; steps: string[] }
 
 export function proposalOf(part: Part): Proposal | null {
   if (part.type !== "tool" || part.status !== "done" || !part.name.endsWith("propose_fix")) return null
@@ -86,7 +87,20 @@ export function proposalOf(part: Part): Proposal | null {
   const p = v as Partial<Proposal> | null
   if (!p || typeof p.action_id !== "string" || typeof p.finding_id !== "string") return null
   if (!Array.isArray(p.steps) || p.steps.length === 0) return null
-  return { action_id: p.action_id, finding_id: p.finding_id, steps: p.steps.map(String) }
+  const ports = Array.isArray(p.open_ports) ? p.open_ports : []
+  return {
+    action_id: p.action_id,
+    finding_id: p.finding_id,
+    group: typeof p.group === "string" ? p.group : (p.finding_id.split("#")[1] ?? p.finding_id),
+    open_ports: ports.map((o) => ({
+      port: String(o?.port ?? "?"),
+      protocol: String(o?.protocol ?? ""),
+      source: String(o?.source ?? ""),
+      risk: String(o?.risk ?? ""),
+      closes: o?.closes === true,
+    })),
+    steps: p.steps.map(String),
+  }
 }
 
 // The stream ended with a tool still running: the connection dropped mid-reply.

@@ -148,7 +148,7 @@ function ApprovalCard({ proposal }: { proposal: Proposal }) {
     }
   }
 
-  const group = proposal.finding_id.split("#")[1] ?? proposal.finding_id
+  const group = proposal.group
   const title = {
     waiting: "Waiting on your approval",
     busy: "Applying the change...",
@@ -187,7 +187,32 @@ function ApprovalCard({ proposal }: { proposal: Proposal }) {
         </ol>
       ) : (
         <>
-          <p className="text-muted-foreground">Guardian checked the security group. If you approve, it will:</p>
+          {proposal.open_ports.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <p className="text-muted-foreground">
+                Open to the internet on <span className="font-medium text-foreground">{group}</span>:{" "}
+                {proposal.open_ports.length} {proposal.open_ports.length === 1 ? "port" : "ports"}
+              </p>
+              <ul className="flex flex-col gap-1.5">
+                {proposal.open_ports.map((o, i) => (
+                  <li key={i} className="flex gap-3 rounded-md border bg-background px-2.5 py-1.5">
+                    <span className="w-16 shrink-0 font-mono font-medium tabular-nums">
+                      {o.port}
+                      <span className="block text-xs font-normal text-muted-foreground">{o.protocol}</span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      {o.risk}
+                      <span className="block text-xs text-muted-foreground">
+                        from {o.source}
+                        {o.closes ? " · Guardian will close this" : " · stays open"}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="text-muted-foreground">If you approve, Guardian will:</p>
           <ol className="list-decimal pl-5">
             {proposal.steps.map((s, i) => (
               <li key={i}>{s}</li>

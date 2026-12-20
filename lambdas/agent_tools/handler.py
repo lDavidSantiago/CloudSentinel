@@ -48,6 +48,24 @@ FINDING_ID_RE = re.compile(r"^[a-z0-9_]{1,40}#[A-Za-z0-9.:/_\-]{1,200}$")
 FIXABLE_TYPES = ("sg_open_ssh",)
 OPEN_CIDRS = ("0.0.0.0/0", "::/0")
 MAX_PLAN_RULES = 5
+MAX_OPEN_PORTS = 10
+# Why a port open to 0.0.0.0/0 is dangerous, shown in the chat approval card.
+PORT_RISKS = {
+    21: "FTP: logins travel unencrypted and anonymous access is common.",
+    22: "SSH: bots try passwords on it all day; one weak password or leaked key gives a shell.",
+    23: "Telnet: no encryption at all; passwords travel in clear text.",
+    80: "HTTP: normal for a website, but the traffic is not encrypted.",
+    443: "HTTPS: normal for a website; keep the server patched.",
+    445: "SMB: wormable exploits (EternalBlue, WannaCry) target it.",
+    1433: "SQL Server: the database is exposed to password guessing.",
+    3306: "MySQL: the database is exposed; a weak password means data theft.",
+    3389: "RDP: brute-forced constantly and a common ransomware entry point.",
+    5432: "PostgreSQL: the database is exposed; a weak password means data theft.",
+    6379: "Redis: often has no password; attackers can run commands on the server.",
+    9200: "Elasticsearch: often has no auth; data can be read or deleted.",
+    27017: "MongoDB: often has no password; databases get wiped for ransom.",
+}
+OTHER_PORT_RISK = "Reachable by anyone on the internet; close it unless the whole world needs it."
 
 MAX_LIST = 10
 MAX_TEXT = 300
@@ -165,7 +183,8 @@ def _ssh_plan(sg_id: str) -> dict:
         return _error(f"security group {sg_id} was not found; run a new scan")
     if any(t.get("Key") == "guardian:role" and t.get("Value") == "honeypot" for t in group.get("Tags") or []):
         return _error("this is the honeypot; Guardian never changes it")
-    exact, broad = [], []
+    name = truncate(group.get("GroupName") or sg_id, 100)
+    exact, broad, open_ports = [], [], []
     pages = ec2.get_paginator("describe_security_group_rules").paginate(
         Filters=[{"Name": "group-id", "Values": [sg_id]}]
     )
@@ -175,22 +194,38 @@ def _ssh_plan(sg_id: str) -> dict:
             continue
         proto, low, high = str(rule.get("IpProtocol")), rule.get("FromPort"), rule.get("ToPort")
         tcp = proto in ("tcp", "6") and low is not None and high is not None
+        closes = tcp and low == high == 22
         if proto == "-1" or (tcp and low <= 22 <= high):
-            (exact if tcp and low == high == 22 else broad).append((rule["SecurityGroupRuleId"], cidr))
+            (exact if closes else broad).append((rule["SecurityGroupRuleId"], cidr))
+        open_ports.append(_open_port(proto, low, high, cidr, closes))
+    # Every port open to the internet, so the user sees the whole picture, not only SSH.
+    report = {"group": f"{name} ({sg_id})", "open_ports": open_ports[:MAX_OPEN_PORTS]}
     if broad:
-        return _error("a rule that opens SSH also opens other ports, so Guardian can't close it safely; "
-                      "explain the manual steps instead (change that rule's source to the team's IP)")
+        return {**report, **_error(
+            "a rule that opens SSH also opens other ports, so Guardian can't close it safely; "
+            "explain the manual steps instead (change that rule's source to the team's IP)")}
     if not exact:
-        return _error("SSH is no longer open to the internet on this group; run a new scan")
+        return {**report, **_error("SSH is no longer open to the internet on this group; run a new scan")}
     if len(exact) > MAX_PLAN_RULES:
-        return _error("too many SSH rules to review in the chat; close them in the EC2 console")
-    name = truncate(group.get("GroupName") or sg_id, 100)
+        return {**report, **_error("too many SSH rules to review in the chat; close them in the EC2 console")}
     steps = [f"Remove inbound rule {rule_id} on {name} ({sg_id}): TCP port 22 from {cidr}." for rule_id, cidr in exact]
     steps += [
         "Leave every other rule of the group as it is.",
         "Save the removed rules, so the change can be undone from the findings panel.",
     ]
-    return {"rule_ids": [rule_id for rule_id, _ in exact], "steps": steps}
+    return {**report, "rule_ids": [rule_id for rule_id, _ in exact], "steps": steps}
+
+
+def _open_port(proto: str, low, high, cidr: str, closes: bool) -> dict:
+    """One open inbound rule in plain English: which port and why it is dangerous."""
+    if proto == "-1":
+        port, risk = "all", "Every port and protocol is open to the internet: any service on the server can be attacked."
+    elif low == high:
+        port, risk = str(low), PORT_RISKS.get(low, OTHER_PORT_RISK)
+    else:
+        port, risk = f"{low}-{high}", f"{(high or 0) - (low or 0) + 1} ports at once; any service listening on them is reachable."
+    protocol = {"-1": "all", "6": "tcp", "17": "udp"}.get(proto, proto).upper()
+    return {"port": port, "protocol": protocol, "source": cidr, "risk": risk, "closes": closes}
 
 
 def propose_fix(finding_id, reason) -> dict:
@@ -207,7 +242,8 @@ def propose_fix(finding_id, reason) -> dict:
         return _error(f"no finding with id {finding_id}")
     if finding.get("action") not in ("fix", "block"):
         return _error("this finding needs a manual fix; explain the steps instead of proposing")
-    if finding.get("status") != "open":
+    # pending = an older proposal nobody approved: check again and replace it with a fresh plan.
+    if finding.get("status") not in ("open", "pending"):
         return _error(f"finding is '{finding.get('status')}', only open findings can be proposed")
     if finding.get("type") not in FIXABLE_TYPES:
         return _error("Guardian can't apply this fix type yet; explain the manual steps instead")
@@ -218,11 +254,11 @@ def propose_fix(finding_id, reason) -> dict:
     now = _now()
     action_id = f"act-{uuid.uuid4().hex[:8]}"
     try:
-        # Lock the finding first, so two proposals can't race for the same one.
+        # Only while still open/pending: a fix applied meanwhile must not be marked pending again.
         _table(TABLE_FINDINGS).update_item(
             Key={"finding_id": finding_id},
             UpdateExpression="SET #s = :pending, updated_at = :now",
-            ConditionExpression="#s = :open",
+            ConditionExpression="#s IN (:open, :pending)",
             ExpressionAttributeNames={"#s": "status"},
             ExpressionAttributeValues={":pending": "pending", ":open": "open", ":now": now},
         )
@@ -236,7 +272,7 @@ def propose_fix(finding_id, reason) -> dict:
             "finding_id": finding_id,
             "proposed_by": "agent",
             "reason": reason,
-            "plan": plan,
+            "plan": {"rule_ids": plan["rule_ids"], "steps": plan["steps"]},
             "status": "pending",
             "created_at": now,
             "decided_at": None,
@@ -248,6 +284,8 @@ def propose_fix(finding_id, reason) -> dict:
         "action_id": action_id,
         "finding_id": finding_id,
         "status": "waiting_approval",
+        "group": plan["group"],
+        "open_ports": plan["open_ports"],
         "steps": plan["steps"],
         "message": "Checked live. Nothing changed yet: the user must press Approve in the chat.",
     }

@@ -6,7 +6,7 @@ Tool calls and reasoning become small dicts the dashboard draws as traces.
 
 import json
 
-MAX_OUTPUT_CHARS = 2000
+MAX_OUTPUT_CHARS = 4000  # a cut result is not JSON anymore, and the chat's approval card reads it
 
 
 def _result_text(tool_result: dict) -> str:

@@ -98,15 +98,33 @@ def propose(handler, finding_id):
 
 def test_propose_fix_checks_live_rules_saves_the_plan_and_locks_finding(tools):
     handler, ddb = tools
-    finding_id, group = ssh_finding(ddb, [SSH_WORLD])
+    https = {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    redis = {"IpProtocol": "tcp", "FromPort": 6379, "ToPort": 6379, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    finding_id, group = ssh_finding(ddb, [SSH_WORLD, https, redis])
     out = propose(handler, finding_id)
     assert out["status"] == "waiting_approval" and out["action_id"].startswith("act-")
+    assert out["group"] == f"web ({group})"
+    ports = {p["port"]: p for p in out["open_ports"]}
+    assert set(ports) == {"22", "443", "6379"}
+    assert ports["22"]["closes"] and not ports["443"]["closes"] and not ports["6379"]["closes"]
+    assert "SSH" in ports["22"]["risk"] and "Redis" in ports["6379"]["risk"]
     assert out["steps"][0].startswith("Remove inbound rule sgr-") and group in out["steps"][0]
     action = ddb.Table("PendingActions").get_item(Key={"action_id": out["action_id"]})["Item"]
     assert action["proposed_by"] == "agent" and action["status"] == "pending"
     assert len(action["plan"]["rule_ids"]) == 1 and action["plan"]["steps"] == out["steps"]
     assert ddb.Table("Findings").get_item(Key={"finding_id": finding_id})["Item"]["status"] == "pending"
-    assert "error" in propose(handler, finding_id)
+    # A pending finding (an older proposal) can be proposed again: fresh check, new action.
+    again = propose(handler, finding_id)
+    assert again["status"] == "waiting_approval" and again["action_id"] != out["action_id"]
+
+
+def test_propose_fix_refuses_a_fixed_finding(tools):
+    handler, ddb = tools
+    finding_id, _ = ssh_finding(ddb, [SSH_WORLD])
+    ddb.Table("Findings").update_item(Key={"finding_id": finding_id}, UpdateExpression="SET #s = :f",
+                                      ExpressionAttributeNames={"#s": "status"},
+                                      ExpressionAttributeValues={":f": "fixed"})
+    assert "only open findings" in propose(handler, finding_id)["error"]
 
 
 @pytest.mark.parametrize("permissions, tags, error", [
@@ -117,7 +135,10 @@ def test_propose_fix_checks_live_rules_saves_the_plan_and_locks_finding(tools):
 def test_propose_fix_refuses_what_guardian_cannot_change_safely(tools, permissions, tags, error):
     handler, ddb = tools
     finding_id, _ = ssh_finding(ddb, permissions, tags)
-    assert error in propose(handler, finding_id)["error"]
+    out = propose(handler, finding_id)
+    assert error in out["error"]
+    if error == "other ports":  # the user still sees what is open and why
+        assert out["open_ports"] and out["open_ports"][0]["risk"]
     assert ddb.Table("PendingActions").scan()["Count"] == 0
     assert ddb.Table("Findings").get_item(Key={"finding_id": finding_id})["Item"]["status"] == "open"
 

@@ -48,13 +48,22 @@ test("unknown event types are ignored", () => {
 })
 
 test("proposalOf reads a finished propose_fix result, wrapped or not, and ignores the rest", () => {
-  const result = { action_id: "act-0123abcd", finding_id: "sg_open_ssh#sg-0abc", steps: ["Remove rule"] }
+  const result = {
+    action_id: "act-0123abcd",
+    finding_id: "sg_open_ssh#sg-0abc",
+    group: "web (sg-0abc)",
+    open_ports: [{ port: "22", protocol: "TCP", source: "0.0.0.0/0", risk: "SSH", closes: true }],
+    steps: ["Remove rule"],
+  }
   const tool = (output: unknown, name = "guardian-tools___propose_fix", status = "done" as const): Part => ({
     type: "tool", id: "t1", name, output, status,
   })
   assert.deepEqual(proposalOf(tool(JSON.stringify({ result }))), result)
   assert.deepEqual(proposalOf(tool(result)), result)
   assert.equal(proposalOf(tool(JSON.stringify({ result: { error: "manual" } }))), null)
+  // An older agent without open_ports/group still gets a card.
+  const old = proposalOf(tool({ action_id: "act-1", finding_id: "sg_open_ssh#sg-9", steps: ["x"] }))
+  assert.deepEqual([old?.group, old?.open_ports], ["sg-9", []])
   assert.equal(proposalOf(tool("{'action_id': 'act-1'}")), null) // not JSON
   assert.equal(proposalOf(tool(result, "get_finding")), null)
   assert.equal(proposalOf({ type: "text", text: "x" }), null)
