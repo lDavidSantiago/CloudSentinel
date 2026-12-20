@@ -22,6 +22,11 @@ Parameters:
     Type: String
     Default: '*'
     Description: Origin allowed by CORS on every Function URL. Set it to the Amplify domain once it exists.
+  KeyAgeDays:
+    Type: Number
+    Default: 90
+    MinValue: 0
+    Description: Access keys older than this are reported as old_access_key. Use 0 in a demo.
 
 Globals:
   Function:
@@ -171,16 +176,48 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: ReadSecurityGroups
+              # Describe/List and the three Get actions below do not support resource-level
+              # permissions, so AWS only accepts Resource "*" (exception listed in security.md).
+              - Sid: ReadEc2
                 Effect: Allow
                 Action:
                   - ec2:DescribeSecurityGroups
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeAddresses
                 Resource: '*'
+              - Sid: ReadAccountSettings
+                Effect: Allow
+                Action:
+                  - s3:ListAllMyBuckets
+                  - s3:GetAccountPublicAccessBlock
+                  - iam:GetAccountSummary
+                  - cloudwatch:GetMetricData
+                Resource: '*'
+              - Sid: ReadBuckets
+                Effect: Allow
+                Action:
+                  - s3:GetBucketAcl
+                  - s3:GetBucketPolicyStatus
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:GetBucketTagging
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::*'
+              - Sid: ReadIamUsersAndKeys
+                Effect: Allow
+                Action:
+                  - iam:ListUsers
+                  - iam:ListAccessKeys
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:user/*'
               - Sid: WriteFindings
                 Effect: Allow
                 Action:
                   - dynamodb:UpdateItem
                 Resource: !Sub '${FindingsTable.Arn}'
+              - Sid: FindOpenFindings
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub '${FindingsTable.Arn}/index/status-index'
               - Sid: WriteOwnLogs
                 Effect: Allow
                 Action:
@@ -203,6 +240,7 @@ Resources:
         Variables:
           TABLE_FINDINGS: !Ref FindingsTable
           GUARDIAN_SECRET: !Ref GuardianSecret
+          KEY_AGE_DAYS: !Ref KeyAgeDays
       # AuthType NONE: the handler checks x-guardian-secret before scanning.
       # CORS lives here only; handlers never add CORS headers (they would be duplicated).
       FunctionUrlConfig:

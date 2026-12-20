@@ -71,17 +71,36 @@ def assert_policy_file_matches(role_logical_id: str, policy_file: str):
     assert in_template == in_file
 
 
+# Get* actions that AWS does not allow restricting to a resource (only Resource "*" works).
+# Listed in security.md; any other Get* must name its resource.
+UNRESTRICTABLE_GET_ACTIONS = {
+    "iam:GetAccountSummary",
+    "cloudwatch:GetMetricData",
+    "s3:GetAccountPublicAccessBlock",
+}
+
+
+def _is_read_only(action: str) -> bool:
+    return action.split(":")[1].startswith(("Describe", "List", "Get"))
+
+
 def assert_role_follows_security_rules(role_logical_id: str):
-    """security.md: no managed policies, no wildcards, no shell, Resource "*" only for Describe/List."""
+    """security.md: no managed policies, no wildcards, no shell, IAM read-only,
+    Resource "*" only for Describe/List and the listed unrestrictable Get actions."""
     role, doc = template_role(role_logical_id)
     assert "ManagedPolicyArns" not in role
     assert len(role["Policies"]) == 1
-    forbidden_prefixes = ("iam:", "ssm:", "ec2-instance-connect:", "lambda:")
+    forbidden_prefixes = ("ssm:", "ec2-instance-connect:", "lambda:")
     for stmt in doc["Statement"]:
         assert stmt["Effect"] == "Allow"
         for action in stmt["Action"]:
             assert "*" not in action
             assert not action.startswith(forbidden_prefixes)
+            if action.startswith("iam:"):
+                assert _is_read_only(action), action
         if stmt["Resource"] == "*":
-            assert all(a.split(":")[1].startswith(("Describe", "List")) for a in stmt["Action"])
+            for action in stmt["Action"]:
+                assert (
+                    action.split(":")[1].startswith(("Describe", "List")) or action in UNRESTRICTABLE_GET_ACTIONS
+                ), action
     return doc
