@@ -27,6 +27,20 @@ Parameters:
     Default: 90
     MinValue: 0
     Description: Access keys older than this are reported as old_access_key. Use 0 in a demo.
+  HoneypotLogGroupName:
+    Type: String
+    Default: honeypot-cowrie
+    Description: CloudWatch log group where the honeypot ships the Cowrie JSON lines (created outside this stack).
+  # Model IDs live here and reach the code only through EXPLAIN_MODEL_ID.
+  # The inference profile and its foundation model must match (both are in the collector policy).
+  ExplainModelProfileId:
+    Type: String
+    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: Inference profile for short explanations (Haiku).
+  ExplainFoundationModelId:
+    Type: String
+    Default: anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: Foundation model behind ExplainModelProfileId.
 
 Globals:
   Function:
@@ -320,6 +334,129 @@ Resources:
           AllowHeaders: [content-type, x-guardian-secret]
           MaxAge: 300
 
+  # ---------------------------------------------------------------- collector
+  CollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-collector'
+      RetentionInDays: 14
+
+  # Keep the policy identical to iam/collector-policy.json (tests/test_collector.py checks it).
+  # Reads only the honeypot log group; writes only findings, counters and the explanation cache.
+  CollectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: collector-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadHoneypotLogs
+                Effect: Allow
+                Action:
+                  - logs:FilterLogEvents
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${HoneypotLogGroupName}'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${HoneypotLogGroupName}:*'
+              - Sid: WriteHoneypotFindings
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${FindingsTable.Arn}'
+              - Sid: CheckpointBudgetAndStats
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${CountersTable.Arn}'
+              - Sid: ExplanationCache
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !Sub '${ExplanationCacheTable.Arn}'
+              - Sid: ExplainWithHaiku
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ExplainModelProfileId}'
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/${ExplainFoundationModelId}'
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-collector:*'
+
+  CollectorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-collector'
+      Description: Reads honeypot events every 2 minutes, scores them and stores honeypot findings
+      CodeUri: ../lambdas/collector/
+      Handler: handler.handler
+      Timeout: 60
+      Role: !GetAtt CollectorRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CollectorLogGroup
+      Environment:
+        Variables:
+          TABLE_FINDINGS: !Ref FindingsTable
+          TABLE_COUNTERS: !Ref CountersTable
+          TABLE_EXPLANATION_CACHE: !Ref ExplanationCacheTable
+          HONEYPOT_LOG_GROUP: !Ref HoneypotLogGroupName
+          EXPLAIN_MODEL_ID: !Ref ExplainModelProfileId
+          DAILY_AI_CALLS: !Ref DailyAiCalls
+
+  # The scheduler may invoke the collector and nothing else.
+  CollectorSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-collector
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InvokeCollector
+                Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt CollectorFunction.Arn
+
+  # No retries: the next run continues from the checkpoint.
+  CollectorSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Run the honeypot collector every 2 minutes
+      ScheduleExpression: rate(2 minutes)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt CollectorFunction.Arn
+        RoleArn: !GetAtt CollectorSchedulerRole.Arn
+        Input: '{"source": "scheduler"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
 Outputs:
   FindingsTableName:
     Value: !Ref FindingsTable
@@ -365,3 +502,6 @@ Outputs:
   FindingsFunctionArn:
     Description: Used by the investigate role (lambda:InvokeFunction on this ARN only)
     Value: !GetAtt FindingsFunction.Arn
+  CollectorFunctionArn:
+    Description: Used by the investigate role (lambda:InvokeFunction on this ARN only)
+    Value: !GetAtt CollectorFunction.Arn

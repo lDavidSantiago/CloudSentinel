@@ -14,7 +14,7 @@ description: How Guardian's agent reads the Cowrie honeypot logs in CloudWatch (
 The agent only reads and proposes. To stop an attacker it calls `propose_fix` on the `honeypot_attacker` finding; a human approves and the `fix` Lambda adds the NACL deny rule.
 
 ## Cowrie events to use
-Every event has `eventid`, `timestamp` (ISO 8601 UTC), `session`, `src_ip`, `sensor`, `message`. Connection events also have `protocol`, `src_port`, `dst_ip`, `dst_port`.
+Every event has `eventid`, `timestamp` (ISO 8601 UTC), `session`, `src_ip`, `sensor`, `message`. Connection events also have `protocol`, `src_port`, `dst_ip`, `dst_port`. `dst_ip`/`dst_port` are the container side, so attacks on port 22 are logged with **`dst_port` 2222** (Telnet: 2223).
 
 | eventid | Key fields | Meaning |
 |---|---|---|
@@ -25,7 +25,7 @@ Every event has `eventid`, `timestamp` (ISO 8601 UTC), `session`, `src_ip`, `sen
 | `cowrie.command.input` | `input` | Command typed by the attacker. |
 | `cowrie.session.file_download` | `url`, `shasum`, `outfile` | Malware download (wget/curl). |
 | `cowrie.direct-tcpip.request` | `dst_ip`, `dst_port` | Attacker tries to tunnel traffic through the server. |
-| `cowrie.session.closed` | `duration` | End of session. |
+| `cowrie.session.closed` | `duration_ms` | End of session. |
 
 ## Early signals (decide before the damage)
 Ordered from weakest to strongest. Same weights as the collector rules:
@@ -51,7 +51,7 @@ Example Logs Insights query (last N hours, port 22):
 
 ```
 fields src_ip, eventid
-| filter dst_port = 22
+| filter dst_port = 2222
 | stats count(*) as events,
         sum(eventid = "cowrie.login.success") as logins,
         sum(eventid = "cowrie.session.file_download") as downloads
