@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import {
   ArrowUpIcon,
   BrainIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
   WrenchIcon,
   XIcon,
@@ -35,9 +36,9 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-import { getTools, streamAgent } from "@/lib/api"
+import { approveAction, getTools, streamAgent, type FixResult } from "@/lib/api"
 import { commandPrompt, parseCommand, suggestTools } from "@/lib/commands"
-import { applyEvent, endStream, type Part, type ToolInfo } from "@/lib/stream"
+import { applyEvent, endStream, proposalOf, type Part, type Proposal, type ToolInfo } from "@/lib/stream"
 
 type ChatMessage = { id: string; role: "user" | "assistant"; parts: Part[] }
 
@@ -125,6 +126,82 @@ function ErrorTrace({ part }: { part: Extract<Part, { type: "error" }> }) {
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
+  )
+}
+
+// The human approval step for an agent proposal: nothing changes in AWS until Approve is pressed.
+function ApprovalCard({ proposal }: { proposal: Proposal }) {
+  const [state, setState] = useState<"waiting" | "busy" | "done" | "manual" | "error">("waiting")
+  const [error, setError] = useState("")
+  const [result, setResult] = useState<FixResult | null>(null)
+
+  async function approve() {
+    setState("busy")
+    setError("")
+    try {
+      const res = await approveAction(proposal.action_id)
+      setResult(res)
+      setState(res.result === "manual" ? "manual" : "done")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setState("error")
+    }
+  }
+
+  const group = proposal.finding_id.split("#")[1] ?? proposal.finding_id
+  const title = {
+    waiting: "Waiting on your approval",
+    busy: "Applying the change...",
+    done: `Done: SSH closed on ${group}`,
+    manual: "Guardian can't do this safely anymore",
+    error: "The change was not applied",
+  }[state]
+  const removed = result?.revoked_rules ?? []
+
+  return (
+    <div role="region" aria-label="Approval" className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+      <TraceLine status={state === "busy" ? "running" : state === "error" || state === "manual" ? "error" : undefined}>
+        <TraceIcon>
+          <ShieldCheckIcon />
+        </TraceIcon>
+        <TraceTitle className="font-medium text-foreground">{title}</TraceTitle>
+      </TraceLine>
+      {state === "done" ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-muted-foreground">Summary of the changes Guardian made:</p>
+          <ul className="list-disc pl-5">
+            {removed.length === 0 && <li>Nothing to remove: SSH was already closed.</li>}
+            {removed.map((r) => (
+              <li key={r.rule_id}>
+                Removed rule <span className="font-mono">{r.rule_id}</span> (TCP {r.from_port} from {r.cidr})
+              </li>
+            ))}
+            <li>Every other rule was left as it was. Undo is in the findings panel.</li>
+          </ul>
+        </div>
+      ) : state === "manual" ? (
+        <ol className="list-decimal pl-5 text-muted-foreground">
+          {(result?.manual_steps ?? []).map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      ) : (
+        <>
+          <p className="text-muted-foreground">Guardian checked the security group. If you approve, it will:</p>
+          <ol className="list-decimal pl-5">
+            {proposal.steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+          {error && <p className="text-destructive">{error}</p>}
+          <div>
+            <Button size="sm" onClick={approve} disabled={state === "busy"}>
+              {state === "busy" ? "Working..." : state === "error" ? "Try again" : "Approve"}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 
@@ -308,7 +385,13 @@ export function AgentChat() {
                       <MessageContent className="gap-2">
                         {msg.parts.map((p, i) =>
                           p.type === "tool" ? (
-                            <ToolTrace key={p.id} part={p} />
+                            <Fragment key={p.id}>
+                              <ToolTrace part={p} />
+                              {(() => {
+                                const proposal = proposalOf(p)
+                                return proposal && <ApprovalCard proposal={proposal} />
+                              })()}
+                            </Fragment>
                           ) : p.type === "reasoning" ? (
                             <ReasoningTrace key={i} part={p} />
                           ) : p.type === "error" ? (

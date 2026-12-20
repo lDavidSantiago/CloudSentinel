@@ -4,7 +4,7 @@
 
 The `fix` Lambda applies a fix only after a human approves it in the dashboard. It is the only Guardian Lambda with write permissions on AWS resources (`security.md`).
 
-This MVP covers only `sg_open_ssh`: it closes SSH (port 22) open to the internet by revoking the exact inbound rules, and it can undo that. The other fixes (`sg_open_rdp`, `s3_public`, `old_access_key`, `ec2_idle`, `honeypot_attacker` NACL block) and approval by `action_id` (rows created by the agent's `propose_fix`) are added later.
+This MVP covers only `sg_open_ssh`: it closes SSH (port 22) open to the internet by revoking the exact inbound rules, and it can undo that. The other fixes (`sg_open_rdp`, `s3_public`, `old_access_key`, `ec2_idle`, `honeypot_attacker` NACL block) are added later. Approval of an agent proposal by `action_id` (Requirement 11) is supported for `sg_open_ssh`.
 
 It has one caller: the **dashboard**, through a Function URL (HTTP POST) protected by the `x-guardian-secret` header. `fix` is **never** a tool of the investigator agent, so direct invokes are rejected.
 
@@ -20,7 +20,7 @@ When SSH is open through a rule that also opens other ports ("all traffic" or a 
 
 1. WHEN the dashboard sends a POST with body `{"finding_id": "<id>", "operation": "apply" | "undo"}`, THE SYSTEM SHALL process it. `operation` is optional and defaults to `apply`.
 2. THE SYSTEM SHALL accept only the keys `finding_id` and `operation`. IF the body has any other key, THEN THE SYSTEM SHALL respond 400 without reading DynamoDB.
-3. IF the body has `action_id`, THEN THE SYSTEM SHALL respond 400 with `{"error": "action_id is not supported yet"}`.
+3. IF the body has `action_id`, THEN it SHALL be the only key and match `^act-[0-9a-f]{8}$`, or THE SYSTEM SHALL respond 400 (see Requirement 11).
 4. IF `finding_id` does not match `^sg_open_ssh#sg-[0-9a-f]{8,17}$`, THEN THE SYSTEM SHALL respond 400 without reading DynamoDB.
 5. IF the body is not a JSON object, is larger than 2 KB, or `operation` is not `apply` or `undo`, THEN THE SYSTEM SHALL respond 400.
 6. THE SYSTEM SHALL read the security group ID from the `resource` field of the finding in DynamoDB, never from the request.
@@ -116,7 +116,7 @@ When SSH is open through a rule that also opens other ports ("all traffic" or a 
    - `logs:CreateLogStream`, `logs:PutLogEvents` on its own log group.
 2. THE role SHALL NOT have managed policies, wildcard actions, or `lambda:`, `iam:`, `ssm:` actions.
 3. `iam/fix-policy.json` SHALL match the policy of `FixRole` in `infra/template.yaml`.
-4. THE Lambda (`<stack>-fix`, arm64, `SharedLayer`), its log group and its Function URL (`AuthType: NONE`, CORS POST with `x-guardian-secret`) SHALL be in `infra/template.yaml`, with env `TABLE_FINDINGS` and `GUARDIAN_SECRET`.
+4. THE Lambda (`<stack>-fix`, arm64, `SharedLayer`), its log group and its Function URL (`AuthType: NONE`, CORS POST with `x-guardian-secret`) SHALL be in `infra/template.yaml`, with env `TABLE_FINDINGS`, `TABLE_PENDING_ACTIONS` and `GUARDIAN_SECRET`. THE role MAY `GetItem`/`UpdateItem` on `PendingActions` only to approve proposals.
 5. THE template SHALL output `FixFunctionUrl` but SHALL NOT give its ARN to the investigator role.
 
 ### Requirement 10: Dashboard buttons
@@ -129,3 +129,16 @@ When SSH is open through a rule that also opens other ports ("all traffic" or a 
 2. WHEN a `sg_open_ssh` finding is `fixed` with `approved_by` `dashboard`, THE dashboard SHALL show "Undo fix". Findings closed outside Guardian have nothing to restore and show no button.
 3. THE dashboard SHALL ask for confirmation before calling the fix Lambda and SHALL send only `finding_id` and `operation`.
 4. WHEN the answer is `manual`, THE dashboard SHALL show the manual steps as plain text (never as HTML). On success it SHALL reload the findings so the score updates.
+
+### Requirement 11: Approve an agent proposal in the chat
+
+**User Story:** As the account owner, I want to ask the agent to close SSH, see exactly what it will change, and approve it with one button in the chat, so that the AI checks the work but only I decide.
+
+#### Acceptance Criteria
+
+1. WHEN the agent calls `propose_fix` on an open `sg_open_ssh` finding with `action` `fix`, THE tool SHALL read the live security group (Describe only) and SHALL refuse with an error, writing nothing, IF it is the honeypot, IF a rule that opens SSH also opens other ports, IF SSH is no longer open to the internet, or IF the finding type is not `sg_open_ssh`.
+2. OTHERWISE THE tool SHALL save `plan` (`rule_ids` + plain-English `steps`) in `PendingActions`, set the finding to `pending`, and return `action_id`, `status: waiting_approval` and `steps`. Nothing changes in AWS.
+3. WHEN a `propose_fix` result has `steps`, THE chat SHALL show "Waiting on your approval", the numbered steps and an Approve button under the tool trace.
+4. WHEN Approve is pressed, THE dashboard SHALL POST only `{"action_id"}`. THE fix Lambda SHALL load the proposal (404 if missing, 409 if not `pending` or without a `sg_open_ssh` finding and rule IDs) and apply it like `apply` (same lock, honeypot and broad-rule checks).
+5. IF the exact SSH rules on the group are not the planned `rule_ids`, THEN THE fix Lambda SHALL respond 409 and change nothing.
+6. ON success THE fix Lambda SHALL mark the proposal `approved` (`decided_at`, `decided_by: dashboard`, `applied_rules`) and THE chat SHALL show a short summary of the removed rules. Undo stays on the findings panel.

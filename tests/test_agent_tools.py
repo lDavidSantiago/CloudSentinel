@@ -73,20 +73,59 @@ def test_get_finding_validates_id(tools):
     assert "error" in handler.handler({"finding_id": "bad id"}, gateway_context("get_finding"))["result"]
 
 
-def test_propose_fix_creates_pending_action_and_locks_finding(tools):
+SSH_WORLD = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+
+
+def ssh_finding(ddb, permissions, tags=None):
+    """A real (moto) security group and an open sg_open_ssh finding for it."""
+    ec2 = boto3.client("ec2", region_name="us-east-1")
+    kwargs = {"GroupName": "web", "Description": "web"}
+    if tags:
+        kwargs["TagSpecifications"] = [{"ResourceType": "security-group", "Tags": tags}]
+    group = ec2.create_security_group(**kwargs)["GroupId"]
+    ec2.authorize_security_group_ingress(GroupId=group, IpPermissions=permissions)
+    finding_id = f"sg_open_ssh#{group}"
+    ddb.Table("Findings").put_item(Item={
+        "finding_id": finding_id, "type": "sg_open_ssh", "resource": group, "action": "fix", "status": "open",
+    })
+    return finding_id, group
+
+
+def propose(handler, finding_id):
+    return handler.handler({"finding_id": finding_id, "reason": "400 SSH attacks today"},
+                           gateway_context("propose_fix"))["result"]
+
+
+def test_propose_fix_checks_live_rules_saves_the_plan_and_locks_finding(tools):
     handler, ddb = tools
-    out = handler.handler(
-        {"finding_id": "sg_open_ssh#sg-0abc123", "reason": "400 SSH attacks today"}, gateway_context("propose_fix")
-    )["result"]
-    assert out["status"] == "pending" and out["action_id"].startswith("act-")
+    finding_id, group = ssh_finding(ddb, [SSH_WORLD])
+    out = propose(handler, finding_id)
+    assert out["status"] == "waiting_approval" and out["action_id"].startswith("act-")
+    assert out["steps"][0].startswith("Remove inbound rule sgr-") and group in out["steps"][0]
     action = ddb.Table("PendingActions").get_item(Key={"action_id": out["action_id"]})["Item"]
     assert action["proposed_by"] == "agent" and action["status"] == "pending"
-    finding = ddb.Table("Findings").get_item(Key={"finding_id": "sg_open_ssh#sg-0abc123"})["Item"]
-    assert finding["status"] == "pending"
-    again = handler.handler(
-        {"finding_id": "sg_open_ssh#sg-0abc123", "reason": "again"}, gateway_context("propose_fix")
-    )["result"]
-    assert "error" in again
+    assert len(action["plan"]["rule_ids"]) == 1 and action["plan"]["steps"] == out["steps"]
+    assert ddb.Table("Findings").get_item(Key={"finding_id": finding_id})["Item"]["status"] == "pending"
+    assert "error" in propose(handler, finding_id)
+
+
+@pytest.mark.parametrize("permissions, tags, error", [
+    ([{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}], None, "other ports"),
+    ([{**SSH_WORLD, "IpRanges": [{"CidrIp": "203.0.113.10/32"}]}], None, "no longer open"),
+    ([SSH_WORLD], [{"Key": "guardian:role", "Value": "honeypot"}], "honeypot"),
+])
+def test_propose_fix_refuses_what_guardian_cannot_change_safely(tools, permissions, tags, error):
+    handler, ddb = tools
+    finding_id, _ = ssh_finding(ddb, permissions, tags)
+    assert error in propose(handler, finding_id)["error"]
+    assert ddb.Table("PendingActions").scan()["Count"] == 0
+    assert ddb.Table("Findings").get_item(Key={"finding_id": finding_id})["Item"]["status"] == "open"
+
+
+def test_propose_fix_refuses_types_the_fix_lambda_cannot_apply(tools):
+    handler, ddb = tools
+    assert "can't apply" in propose(handler, "honeypot_attacker#203.0.113.45")["error"]
+    assert ddb.Table("PendingActions").scan()["Count"] == 0
 
 
 def test_propose_fix_refuses_manual_findings(tools):

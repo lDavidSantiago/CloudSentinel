@@ -12,8 +12,9 @@ Tools (list_findings and stats come from the findings Lambda, lambdas/findings):
   get_finding    read-only
   run_server_check  read-only: one check from the SSM document Guardian-ReadOnlyChecks
   check_cves     read-only: installed packages (SSM) matched against OSV.dev CVE data
-  propose_fix    the agent's only write: a pending row in PendingActions,
-                 and the finding moves to status "pending". Nothing in AWS changes.
+  propose_fix    checks the live resource (read-only), then the agent's only write: a pending
+                 row in PendingActions with the plan, and the finding moves to status "pending".
+                 Nothing in AWS changes until a human presses Approve (lambdas/fix).
 
 Return format: {"result": ...} directly. The Gateway already wraps it in JSON,
 so json.dumps here would encode it twice. Errors are returned as data, never raised.
@@ -43,6 +44,10 @@ CHECKS_DOCUMENT = os.environ.get("CHECKS_DOCUMENT", "Guardian-ReadOnlyChecks")
 CHECK_INSTANCE_ID = os.environ.get("CHECK_INSTANCE_ID", "")
 
 FINDING_ID_RE = re.compile(r"^[a-z0-9_]{1,40}#[A-Za-z0-9.:/_\-]{1,200}$")
+# Finding types the fix Lambda can apply today; anything else gets manual steps from the agent.
+FIXABLE_TYPES = ("sg_open_ssh",)
+OPEN_CIDRS = ("0.0.0.0/0", "::/0")
+MAX_PLAN_RULES = 5
 
 MAX_LIST = 10
 MAX_TEXT = 300
@@ -149,8 +154,48 @@ def get_finding(finding_id) -> dict:
     return sanitize_evidence(to_plain(item))
 
 
+def _ssh_plan(sg_id: str) -> dict:
+    """Live check of what the fix Lambda would change: {"rule_ids", "steps"} or {"error"}.
+    shortcut: repeats the rule test of guardian_shared/sg_rules.py because this stack has no shared
+    layer; the fix Lambda checks again against this plan before changing AWS."""
+    ec2 = boto3.client("ec2")
+    try:
+        group = ec2.describe_security_groups(GroupIds=[sg_id])["SecurityGroups"][0]
+    except (ClientError, IndexError):
+        return _error(f"security group {sg_id} was not found; run a new scan")
+    if any(t.get("Key") == "guardian:role" and t.get("Value") == "honeypot" for t in group.get("Tags") or []):
+        return _error("this is the honeypot; Guardian never changes it")
+    exact, broad = [], []
+    pages = ec2.get_paginator("describe_security_group_rules").paginate(
+        Filters=[{"Name": "group-id", "Values": [sg_id]}]
+    )
+    for rule in (r for page in pages for r in page.get("SecurityGroupRules", [])):
+        cidr = rule.get("CidrIpv4") or rule.get("CidrIpv6")
+        if rule.get("IsEgress") or cidr not in OPEN_CIDRS:
+            continue
+        proto, low, high = str(rule.get("IpProtocol")), rule.get("FromPort"), rule.get("ToPort")
+        tcp = proto in ("tcp", "6") and low is not None and high is not None
+        if proto == "-1" or (tcp and low <= 22 <= high):
+            (exact if tcp and low == high == 22 else broad).append((rule["SecurityGroupRuleId"], cidr))
+    if broad:
+        return _error("a rule that opens SSH also opens other ports, so Guardian can't close it safely; "
+                      "explain the manual steps instead (change that rule's source to the team's IP)")
+    if not exact:
+        return _error("SSH is no longer open to the internet on this group; run a new scan")
+    if len(exact) > MAX_PLAN_RULES:
+        return _error("too many SSH rules to review in the chat; close them in the EC2 console")
+    name = truncate(group.get("GroupName") or sg_id, 100)
+    steps = [f"Remove inbound rule {rule_id} on {name} ({sg_id}): TCP port 22 from {cidr}." for rule_id, cidr in exact]
+    steps += [
+        "Leave every other rule of the group as it is.",
+        "Save the removed rules, so the change can be undone from the findings panel.",
+    ]
+    return {"rule_ids": [rule_id for rule_id, _ in exact], "steps": steps}
+
+
 def propose_fix(finding_id, reason) -> dict:
-    """Write a pending proposal. A human approves it in the dashboard; the fix Lambda applies it."""
+    """Check the live resource, then write a pending proposal with the plan.
+    A human presses Approve in the chat; the fix Lambda applies exactly that plan."""
     if not isinstance(finding_id, str) or not FINDING_ID_RE.match(finding_id):
         return _error("finding_id must look like <type>#<resource>")
     if not isinstance(reason, str) or not reason.strip():
@@ -164,6 +209,11 @@ def propose_fix(finding_id, reason) -> dict:
         return _error("this finding needs a manual fix; explain the steps instead of proposing")
     if finding.get("status") != "open":
         return _error(f"finding is '{finding.get('status')}', only open findings can be proposed")
+    if finding.get("type") not in FIXABLE_TYPES:
+        return _error("Guardian can't apply this fix type yet; explain the manual steps instead")
+    plan = _ssh_plan(str(finding.get("resource")))
+    if "error" in plan:
+        return plan
 
     now = _now()
     action_id = f"act-{uuid.uuid4().hex[:8]}"
@@ -186,6 +236,7 @@ def propose_fix(finding_id, reason) -> dict:
             "finding_id": finding_id,
             "proposed_by": "agent",
             "reason": reason,
+            "plan": plan,
             "status": "pending",
             "created_at": now,
             "decided_at": None,
@@ -196,8 +247,9 @@ def propose_fix(finding_id, reason) -> dict:
     return {
         "action_id": action_id,
         "finding_id": finding_id,
-        "status": "pending",
-        "message": "Proposal saved. A human must approve it in the dashboard.",
+        "status": "waiting_approval",
+        "steps": plan["steps"],
+        "message": "Checked live. Nothing changed yet: the user must press Approve in the chat.",
     }
 
 

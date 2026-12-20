@@ -66,6 +66,29 @@ export function applyEvent(parts: Part[], ev: AgentEvent): Part[] {
   }
 }
 
+// propose_fix found a change Guardian can make: the chat shows it and waits for Approve.
+export type Proposal = { action_id: string; finding_id: string; steps: string[] }
+
+export function proposalOf(part: Part): Proposal | null {
+  if (part.type !== "tool" || part.status !== "done" || !part.name.endsWith("propose_fix")) return null
+  let v: unknown = part.output
+  // The Gateway result can arrive as JSON text, sometimes wrapped as {"result": ...}.
+  for (let i = 0; i < 3; i++) {
+    if (typeof v === "string") {
+      try {
+        v = JSON.parse(v)
+      } catch {
+        return null
+      }
+    } else if (v && typeof v === "object" && "result" in v) v = (v as { result: unknown }).result
+    else break
+  }
+  const p = v as Partial<Proposal> | null
+  if (!p || typeof p.action_id !== "string" || typeof p.finding_id !== "string") return null
+  if (!Array.isArray(p.steps) || p.steps.length === 0) return null
+  return { action_id: p.action_id, finding_id: p.finding_id, steps: p.steps.map(String) }
+}
+
 // The stream ended with a tool still running: the connection dropped mid-reply.
 export function endStream(parts: Part[]): Part[] {
   return parts.some((p) => p.type === "tool" && p.status === "running")

@@ -478,6 +478,13 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:UpdateItem
                 Resource: !Sub '${FindingsTable.Arn}'
+              # Approve an agent proposal from the chat: read it, then mark it approved.
+              - Sid: ApproveProposals
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${PendingActionsTable.Arn}'
               - Sid: WriteOwnLogs
                 Effect: Allow
                 Action:
@@ -499,6 +506,7 @@ Resources:
       Environment:
         Variables:
           TABLE_FINDINGS: !Ref FindingsTable
+          TABLE_PENDING_ACTIONS: !Ref PendingActionsTable
           GUARDIAN_SECRET: !Ref GuardianSecret
       FunctionUrlConfig:
         AuthType: NONE

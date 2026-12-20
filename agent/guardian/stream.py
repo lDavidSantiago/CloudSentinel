@@ -4,6 +4,8 @@ Text stays a plain string, so older clients (chat.py) keep working.
 Tool calls and reasoning become small dicts the dashboard draws as traces.
 """
 
+import json
+
 MAX_OUTPUT_CHARS = 2000
 
 
@@ -13,7 +15,7 @@ def _result_text(tool_result: dict) -> str:
         if "text" in item:
             parts.append(item["text"])
         elif "json" in item:
-            parts.append(str(item["json"]))
+            parts.append(json.dumps(item["json"], default=str))  # JSON, so the dashboard can read it
     text = "\n".join(parts)
     return text[:MAX_OUTPUT_CHARS] + ("..." if len(text) > MAX_OUTPUT_CHARS else "")
 

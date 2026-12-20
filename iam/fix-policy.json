@@ -37,6 +37,15 @@
       "Resource": "${FindingsTable.Arn}"
     },
     {
+      "Sid": "ApproveProposals",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:UpdateItem"
+      ],
+      "Resource": "${PendingActionsTable.Arn}"
+    },
+    {
       "Sid": "WriteOwnLogs",
       "Effect": "Allow",
       "Action": [

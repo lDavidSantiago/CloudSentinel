@@ -70,10 +70,18 @@ def create_findings_table(ddb):
 @pytest.fixture
 def aws(monkeypatch):
     monkeypatch.setenv("TABLE_FINDINGS", TABLE)
+    monkeypatch.setenv("TABLE_PENDING_ACTIONS", "PendingActions")
     monkeypatch.setenv("GUARDIAN_SECRET", SECRET)
     with mock_aws():
         ddb = boto3.resource("dynamodb", region_name="us-east-1")
-        yield {"ec2": boto3.client("ec2", region_name="us-east-1"), "table": create_findings_table(ddb)}
+        actions = ddb.create_table(
+            TableName="PendingActions",
+            KeySchema=[{"AttributeName": "action_id", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "action_id", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        yield {"ec2": boto3.client("ec2", region_name="us-east-1"), "table": create_findings_table(ddb),
+               "actions": actions}
 
 
 def make_sg(ec2, name, permissions, tags=None):
@@ -372,7 +380,8 @@ def test_direct_invoke_is_rejected(aws):
         ({"raw": "not json"}, "body must be a JSON object"),
         ({"raw": "[1, 2]"}, "body must be a JSON object"),
         ({"raw": json.dumps({"finding_id": "x" * 3000})}, "body too large"),
-        ({"body": {"action_id": "a-1"}}, "action_id is not supported yet"),
+        ({"body": {"action_id": "a-1"}}, "action_id must look like act-<8 hex>"),
+        ({"body": {"action_id": "act-0123abcd", "operation": "undo"}}, "action_id must be the only field"),
         ({"body": {"finding_id": "sg_open_ssh#sg-0123456789abcdef0", "group_id": "sg-1"}}, "unknown field: group_id"),
         ({"body": {"finding_id": "sg_open_rdp#sg-0123456789abcdef0"}}, "finding_id must look like sg_open_ssh#sg-<id>"),
         ({"body": {"finding_id": "sg_open_ssh#sg-XYZ"}}, "finding_id must look like sg_open_ssh#sg-<id>"),
@@ -474,8 +483,11 @@ def test_fix_role_follows_security_rules():
         "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
         "ec2:RevokeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupIngress",
         "dynamodb:GetItem", "dynamodb:UpdateItem",
+        "dynamodb:GetItem", "dynamodb:UpdateItem",
         "logs:CreateLogStream", "logs:PutLogEvents",
     ])
+    proposals = next(s for s in doc["Statement"] if s.get("Sid") == "ApproveProposals")
+    assert sub_string(proposals["Resource"]) == "${PendingActionsTable.Arn}"
     write = next(s for s in doc["Statement"] if "ec2:RevokeSecurityGroupIngress" in s["Action"])
     assert write["Condition"] == {"StringNotEquals": {"ec2:ResourceTag/guardian:role": "honeypot"}}
     assert all(r.endswith(("security-group/*", "security-group-rule/*")) for r in sub_string(write["Resource"]))
@@ -494,3 +506,64 @@ def test_fix_is_not_exposed_to_the_agent():
     assert "FixFunction.Arn" not in text
     role, _ = template_role("FixRole")
     assert role["AssumeRolePolicyDocument"]["Statement"][0]["Principal"] == {"Service": "lambda.amazonaws.com"}
+
+
+# ---------- approve an agent proposal (chat Approve button) ----------
+
+def ssh_rule_ids(ec2, group_id):
+    rules = ec2.describe_security_group_rules(Filters=[{"Name": "group-id", "Values": [group_id]}])
+    return [r["SecurityGroupRuleId"] for r in rules["SecurityGroupRules"]
+            if not r["IsEgress"] and r.get("FromPort") == 22 and r.get("CidrIpv4") == "0.0.0.0/0"]
+
+
+def add_proposal(actions, finding_id, rule_ids, status="pending", action_id="act-0123abcd"):
+    actions.put_item(Item={
+        "action_id": action_id, "finding_id": finding_id, "proposed_by": "agent", "status": status,
+        "plan": {"rule_ids": rule_ids, "steps": ["Remove rule"]},
+    })
+    return action_id
+
+
+def test_approve_applies_the_plan_and_marks_the_proposal(aws):
+    ec2, table, actions = aws["ec2"], aws["table"], aws["actions"]
+    group = make_sg(ec2, "web", [SSH_WORLD, HTTPS_WORLD])
+    finding_id = add_finding(table, group, status="pending")
+    action_id = add_proposal(actions, finding_id, ssh_rule_ids(ec2, group))
+
+    status, body = call({"action_id": action_id})
+
+    assert status == 200 and body["result"] == "fixed"
+    assert body["action_id"] == action_id and body["security_group"] == group
+    assert inbound(ec2, group) == [("tcp", 443, 443, "0.0.0.0/0", None)]
+    assert table.get_item(Key={"finding_id": finding_id})["Item"]["status"] == "fixed"
+    action = actions.get_item(Key={"action_id": action_id})["Item"]
+    assert action["status"] == "approved" and action["decided_by"] == "dashboard"
+    assert action["applied_rules"] == [r["rule_id"] for r in body["revoked_rules"]]
+    assert call({"action_id": action_id}) == (409, {"error": "proposal is approved"})
+
+
+def test_approve_refuses_when_rules_changed_since_the_check(aws):
+    ec2, table, actions = aws["ec2"], aws["table"], aws["actions"]
+    group = make_sg(ec2, "web", [SSH_WORLD])
+    finding_id = add_finding(table, group, status="pending")
+    action_id = add_proposal(actions, finding_id, ["sgr-00000000000000000"])
+
+    status, body = call({"action_id": action_id})
+
+    assert status == 409 and "changed" in body["error"]
+    assert len(inbound(ec2, group)) == 1
+    assert actions.get_item(Key={"action_id": action_id})["Item"]["status"] == "pending"
+    assert "fix_lock" not in table.get_item(Key={"finding_id": finding_id})["Item"]
+
+
+def test_approve_refuses_proposals_guardian_cannot_apply(aws):
+    group = make_sg(aws["ec2"], "web", [SSH_WORLD])
+    other = add_proposal(aws["actions"], "honeypot_attacker#203.0.113.5", ["sgr-1"], action_id="act-00000001")
+    no_plan = add_proposal(aws["actions"], add_finding(aws["table"], group), [], action_id="act-00000002")
+    for action_id in (other, no_plan):
+        assert call({"action_id": action_id}) == (409, {"error": "Guardian can't apply this proposal"})
+    assert len(inbound(aws["ec2"], group)) == 1
+
+
+def test_approve_unknown_proposal_is_404(aws):
+    assert call({"action_id": "act-ffffffff"}) == (404, {"error": "proposal not found"})

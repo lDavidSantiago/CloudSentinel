@@ -3,7 +3,8 @@
 The only Guardian Lambda with write permissions on AWS. Rules (security.md):
 - Only the dashboard calls it (Function URL + x-guardian-secret). It is never an agent tool,
   so direct invokes are rejected.
-- The request carries only finding_id (+ operation). The security group comes from DynamoDB.
+- The request carries only finding_id (+ operation), or the action_id of an agent proposal
+  (PendingActions). The security group always comes from DynamoDB.
 - The finding is locked (fix_lock) before AWS changes, so two clicks can't both change it.
 - Only reversible changes: revoke exact TCP 22 rules, which `undo` recreates.
 - Rules that also open other ports are not touched: the answer is manual steps.
@@ -24,6 +25,7 @@ from guardian_shared.http import authorized, http_method, http_response, is_func
 from guardian_shared.sg_rules import is_honeypot
 from sg_fix import (
     APPROVED_BY,
+    FINDING_ID_RE,
     SG_ID_RE,
     audit_entry,
     manual_steps,
@@ -161,11 +163,14 @@ APPLY_STATUSES = ("open", "pending")
 UNDO_STATUSES = ("fixed",)
 
 
-def _apply(table, ec2, item: dict, token: str) -> dict:
+def _apply(table, ec2, item: dict, token: str, planned: list | None = None) -> dict:
     finding_id, sg_id = item["finding_id"], item["resource"]
     group = _group(ec2, sg_id)
 
     exact, broad = split_exact(ssh_exposing_rules(_live_rules(ec2, sg_id)))
+    # An agent proposal showed the user which rules go; anything else would not be what they approved.
+    if planned is not None and not broad and sorted(r["rule_id"] for r in exact) != sorted(planned):
+        raise FixError(409, {"error": "the security group changed since Guardian checked it; ask again"})
     if broad:
         log("info", "fix", finding_id=finding_id, operation="apply", result="manual",
             rule_ids=[r["rule_id"] for r in broad])
@@ -258,16 +263,52 @@ def _undo(table, ec2, item: dict, token: str) -> dict:
     return {"result": "reopened", "finding_id": finding_id, "restored_rules": saved}
 
 
-def _run(table, ec2, finding_id: str, operation: str) -> dict:
+def _run(table, ec2, finding_id: str, operation: str, planned: list | None = None) -> dict:
     """Check the status, lock the finding, then change AWS and write the result."""
     statuses = APPLY_STATUSES if operation == "apply" else UNDO_STATUSES
     item = _load_finding(table, finding_id, statuses)
     token = _claim(table, finding_id, statuses)
     try:
-        return (_apply if operation == "apply" else _undo)(table, ec2, item, token)
+        if operation == "apply":
+            return _apply(table, ec2, item, token, planned)
+        return _undo(table, ec2, item, token)
     except Exception:
         _release(table, finding_id, token)
         raise
+
+
+def _load_proposal(actions, action_id: str) -> tuple[str, list]:
+    """(finding_id, planned rule IDs) of a pending agent proposal."""
+    item = actions.get_item(Key={"action_id": action_id}, ConsistentRead=True).get("Item")
+    if not item:
+        raise FixError(404, {"error": "proposal not found"})
+    if item.get("status") != "pending":
+        raise FixError(409, {"error": f"proposal is {item.get('status')}"})
+    finding_id = item.get("finding_id")
+    rule_ids = (item.get("plan") or {}).get("rule_ids")
+    if not isinstance(finding_id, str) or not FINDING_ID_RE.match(finding_id) or not rule_ids:
+        raise FixError(409, {"error": "Guardian can't apply this proposal"})
+    return finding_id, list(rule_ids)
+
+
+def _approve(actions, ec2, table, action_id: str) -> dict:
+    finding_id, planned = _load_proposal(actions, action_id)
+    result = _run(table, ec2, finding_id, "apply", planned)
+    try:
+        actions.update_item(
+            Key={"action_id": action_id},
+            UpdateExpression="SET #status = :approved, decided_at = :now, decided_by = :by, applied_rules = :rules",
+            ConditionExpression="#status = :pending",
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={
+                ":approved": "approved", ":pending": "pending", ":now": utc_now(), ":by": APPROVED_BY,
+                ":rules": [r["rule_id"] for r in result["revoked_rules"]],
+            },
+        )
+    except ClientError as err:
+        # AWS and the finding are already updated (that is the audit); only the proposal row is stale.
+        log("warning", "fix could not mark proposal approved", action_id=action_id, error=_error_code(err))
+    return {**result, "action_id": action_id, "security_group": finding_id.split("#", 1)[1]}
 
 
 def handler(event, context):
@@ -281,11 +322,15 @@ def handler(event, context):
 
     try:
         try:
-            finding_id, operation = validate_request(_parse_body(event))
+            finding_id, operation, action_id = validate_request(_parse_body(event))
         except ValueError as err:
             raise FixError(400, {"error": str(err)[:MAX_TEXT]}) from err
-        table = boto3.resource("dynamodb").Table(os.environ["TABLE_FINDINGS"])
+        ddb = boto3.resource("dynamodb")
+        table = ddb.Table(os.environ["TABLE_FINDINGS"])
         ec2 = boto3.client("ec2")
+        if action_id:
+            actions = ddb.Table(os.environ["TABLE_PENDING_ACTIONS"])
+            return http_response(200, _approve(actions, ec2, table, action_id))
         return http_response(200, _run(table, ec2, finding_id, operation))
     except FixError as err:
         return http_response(err.status, err.body)

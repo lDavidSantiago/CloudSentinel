@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { applyEvent, endStream, parseSse, type Part } from "./stream.ts"
+import { applyEvent, endStream, parseSse, proposalOf, type Part } from "./stream.ts"
 
 test("parseSse handles JSON strings, objects, raw text and partial blocks", () => {
   const { events, rest } = parseSse(
@@ -45,4 +45,17 @@ test("endStream flags a tool left running, leaves finished replies alone", () =>
 
 test("unknown event types are ignored", () => {
   assert.deepEqual(applyEvent([], { type: "future" } as never), [])
+})
+
+test("proposalOf reads a finished propose_fix result, wrapped or not, and ignores the rest", () => {
+  const result = { action_id: "act-0123abcd", finding_id: "sg_open_ssh#sg-0abc", steps: ["Remove rule"] }
+  const tool = (output: unknown, name = "guardian-tools___propose_fix", status = "done" as const): Part => ({
+    type: "tool", id: "t1", name, output, status,
+  })
+  assert.deepEqual(proposalOf(tool(JSON.stringify({ result }))), result)
+  assert.deepEqual(proposalOf(tool(result)), result)
+  assert.equal(proposalOf(tool(JSON.stringify({ result: { error: "manual" } }))), null)
+  assert.equal(proposalOf(tool("{'action_id': 'act-1'}")), null) // not JSON
+  assert.equal(proposalOf(tool(result, "get_finding")), null)
+  assert.equal(proposalOf({ type: "text", text: "x" }), null)
 })

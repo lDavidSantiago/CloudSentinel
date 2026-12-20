@@ -120,7 +120,9 @@ The scanner keeps `open_to_internet` (it reads `IpPermissions`) but uses these h
 |---|---|---|
 | Missing/wrong secret, empty env | 401 | `{"error": "unauthorized"}` |
 | Method not POST | 405 | `{"error": "method not allowed"}` |
-| Bad JSON, unknown key, `action_id`, bad `finding_id`/`operation`, > 2 KB | 400 | `{"error": "<reason>"}` |
+| Bad JSON, unknown key, bad `action_id`/`finding_id`/`operation`, > 2 KB | 400 | `{"error": "<reason>"}` |
+| Proposal not found | 404 | `{"error": "proposal not found"}` |
+| Proposal not pending, not applicable, or rules changed since the check | 409 | `{"error": "..."}` |
 | Honeypot security group | 403 | `{"error": "protected resource"}` |
 | Finding or security group not found | 404 | `{"error": "..."}` |
 | Wrong status, no remediation, race on write | 409 | `{"error": "..."}` |
@@ -142,3 +144,16 @@ The scanner keeps `open_to_internet` (it reads `IpPermissions`) but uses these h
   - Response has only `Content-Type` (no CORS headers).
 - Scanner: `action` `manual` for `-1`/range rules, `fix` for exact 22.
 - IAM: `iam/fix-policy.json` equals `FixRole`; follows `security.md` rules; write actions only on security groups with the honeypot condition; no `lambda:`, `iam:`, `ssm:`; investigate has no access to `fix`.
+
+## Chat approval (Requirement 11)
+
+```
+user: "close SSH on web-sg" -> agent -> propose_fix (agent_tools, Describe only)
+   live check OK -> PendingActions {plan: {rule_ids, steps}}, finding -> pending
+   tool result {action_id, status: waiting_approval, steps} -> chat shows the steps + Approve
+Approve -> POST {action_id} -> fix: load proposal -> same apply path, rule IDs must equal plan
+   -> proposal approved (decided_by dashboard, applied_rules) -> chat shows the summary
+```
+
+- `agent_tools` has no `SharedLayer` (other stack), so the live rule test is repeated there in a few lines. The fix Lambda stays the authority: it checks the live rules again against the plan.
+- The chat reads the proposal from the `propose_fix` tool trace (`proposalOf` in `frontend/src/lib/stream.ts`); there is no new stream event type. `agent/guardian/stream.py` now emits `json` tool content as JSON text so the browser can parse it.

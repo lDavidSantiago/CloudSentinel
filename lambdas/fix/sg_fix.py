@@ -6,6 +6,7 @@ from guardian_shared.sg_rules import OPEN_CIDRS, SSH_PORT, covers_port, is_exact
 
 FINDING_ID_RE = re.compile(r"^sg_open_ssh#sg-[0-9a-f]{8,17}$")
 SG_ID_RE = re.compile(r"^sg-[0-9a-f]{8,17}$")
+ACTION_ID_RE = re.compile(r"^act-[0-9a-f]{8}$")  # made by propose_fix in lambdas/agent_tools
 OPERATIONS = ("apply", "undo")
 ALLOWED_KEYS = {"finding_id", "operation"}
 MAX_STEP = 300
@@ -13,12 +14,17 @@ MAX_NAME = 100
 APPROVED_BY = "dashboard"
 
 
-def validate_request(body) -> tuple[str, str]:
-    """(finding_id, operation) from the request body, or ValueError with a short reason."""
+def validate_request(body) -> tuple[str | None, str, str | None]:
+    """(finding_id, operation, action_id) from the request body, or ValueError with a short reason.
+    {"action_id"} alone approves an agent proposal: the finding comes from PendingActions."""
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     if "action_id" in body:
-        raise ValueError("action_id is not supported yet")
+        if set(body) != {"action_id"}:
+            raise ValueError("action_id must be the only field")
+        if not isinstance(body["action_id"], str) or not ACTION_ID_RE.match(body["action_id"]):
+            raise ValueError("action_id must look like act-<8 hex>")
+        return None, "apply", body["action_id"]
     unknown = sorted(str(k) for k in body if k not in ALLOWED_KEYS)
     if unknown:
         raise ValueError(f"unknown field: {unknown[0][:50]}")
@@ -28,7 +34,7 @@ def validate_request(body) -> tuple[str, str]:
     operation = body.get("operation", "apply")
     if operation not in OPERATIONS:
         raise ValueError("operation must be apply or undo")
-    return finding_id, operation
+    return finding_id, operation, None
 
 
 def ssh_exposing_rules(rules: list) -> list[dict]:
