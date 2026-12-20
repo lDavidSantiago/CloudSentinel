@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { computeScore, toPanelData } from "./findings.ts"
+import { computeScore, fixOperation, toPanelData } from "./findings.ts"
 
 test("computeScore counts only open and pending, minimum 0", () => {
   assert.equal(computeScore([]), 100)
@@ -36,4 +36,14 @@ test("toPanelData keeps the findings Lambda score and numeric stats", () => {
   assert.equal(data.score, 40)
   assert.equal(data.total, 3)
   assert.deepEqual(data.stats, { pending_actions: 1, "honeypot events": 12 })
+})
+
+test("fixOperation shows Close SSH only for fixable open findings and Undo only for Guardian fixes", () => {
+  const ssh = { type: "sg_open_ssh", action: "fix", status: "open", approved_by: null }
+  assert.equal(fixOperation(ssh), "apply")
+  assert.equal(fixOperation({ ...ssh, status: "pending" }), "apply")
+  assert.equal(fixOperation({ ...ssh, action: "manual" }), null)
+  assert.equal(fixOperation({ ...ssh, type: "sg_open_rdp" }), null)
+  assert.equal(fixOperation({ ...ssh, status: "fixed", approved_by: "dashboard" }), "undo")
+  assert.equal(fixOperation({ ...ssh, status: "fixed", approved_by: null }), null) // closed outside Guardian
 })

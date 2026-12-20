@@ -10,11 +10,9 @@ from botocore.exceptions import ClientError
 
 from guardian_shared.findings import make_finding
 from guardian_shared.prices import ebs_monthly, ec2_monthly, public_ipv4_monthly
+from guardian_shared.sg_rules import OPEN_CIDRS, SSH_PORT, covers_port, is_exact_port, is_honeypot
 
-SSH_PORT = 22
 RDP_PORT = 3389
-OPEN_CIDRS = ("0.0.0.0/0", "::/0")
-HONEYPOT_TAG = ("guardian:role", "honeypot")
 MAX_EVIDENCE_RULES = 5
 
 IDLE_CPU_PERCENT = 5.0
@@ -30,12 +28,6 @@ _BPA_FIELDS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "Rest
 
 # ---------------------------------------------------------------- helpers
 
-def is_honeypot(tags: list | None) -> bool:
-    """True if the resource has the tag guardian:role = honeypot."""
-    key, value = HONEYPOT_TAG
-    return any(t.get("Key") == key and t.get("Value") == value for t in tags or [])
-
-
 def name_tag(tags: list | None) -> str | None:
     return next((t.get("Value") for t in tags or [] if t.get("Key") == "Name"), None)
 
@@ -46,24 +38,11 @@ def _error_code(err: ClientError) -> str:
 
 # ---------------------------------------------------------------- security groups
 
-def _covers_port(permission: dict, port: int) -> bool:
-    protocol = str(permission.get("IpProtocol", ""))
-    if protocol == "-1":  # all traffic, all ports
-        return True
-    if protocol not in ("tcp", "6"):
-        return False
-    from_port = permission.get("FromPort")
-    to_port = permission.get("ToPort")
-    if from_port is None or to_port is None:
-        return False
-    return from_port <= port <= to_port
-
-
 def open_to_internet(permissions: list, port: int) -> list[dict]:
     """Inbound rules that expose `port` to 0.0.0.0/0 or ::/0. Prefix lists are ignored."""
     exposures = []
     for perm in permissions or []:
-        if not _covers_port(perm, port):
+        if not covers_port(perm.get("IpProtocol"), perm.get("FromPort"), perm.get("ToPort"), port):
             continue
         cidrs = [r.get("CidrIp") for r in perm.get("IpRanges", [])]
         cidrs += [r.get("CidrIpv6") for r in perm.get("Ipv6Ranges", [])]
@@ -87,12 +66,15 @@ def sg_open_port_finding(group: dict, port: int, finding_type: str) -> dict | No
     exposures = open_to_internet(group.get("IpPermissions", []), port)
     if not exposures:
         return None
+    # A rule that also opens other ports ("all traffic", wide ranges) can't be revoked without
+    # breaking them, so the fix Lambda answers with manual steps. Say so before the click.
+    exact = all(is_exact_port(e["protocol"], e["from_port"], e["to_port"], port) for e in exposures)
     return make_finding(
         finding_type=finding_type,
         resource=group["GroupId"],
         resource_name=group.get("GroupName"),
         severity="high",
-        action="fix",
+        action="fix" if exact else "manual",
         evidence={"port": port, "cidr": exposures[0]["cidr"], "rules": exposures[:MAX_EVIDENCE_RULES]},
     )
 
