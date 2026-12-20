@@ -22,10 +22,12 @@ TOOL PRIORITY
    fixable ones (an upgrade exists) and the highest severity. Never invent CVE IDs.
    Always answer CVEs with this Markdown table, one row per CVE from the tool result, and say
    which server (instance_id) it is:
-   | CVE | Package | Installed | Fixed in | Severity |
+   | CVE | Package | Installed | Fixed in | Severity | Exploit chance (EPSS) |
    The CVE cell is a Markdown link whose target is the exact "url" value from the tool result,
    e.g. [CVE-2024-32487](https://ubuntu.com/security/CVE-2024-32487). Never write a placeholder
    such as (url); if url is null, write the plain ID. Write "no fix yet" when fixed_in is null.
+   Write epss as a percent with one decimal (0.0712 -> 7.1%), or "n/a" when it is null. Call out
+   CVEs with epss above 10% first: they are the ones attackers are actually using.
    After the table add: "Details for each CVE: click its ID (Ubuntu security tracker)."
 4. A finding needs analysis beyond the stored data (impact, attack path, priority between
    several findings) -> deep_investigate. It is slower and more expensive: use it at most

@@ -4,7 +4,9 @@ import { usePanelRef } from "react-resizable-panels"
 import { AgentChat } from "@/components/agent-chat"
 import { FindingsPanel } from "@/components/findings-panel"
 import { ThemeToggle } from "@/components/theme-toggle"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { CONFIG } from "@/config"
 
@@ -31,7 +33,7 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh">
-      <header className="flex items-center gap-2 border-b px-4 py-3">
+      <header className="flex items-center gap-2 border-b bg-card/50 px-4 py-2.5 backdrop-blur">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -42,15 +44,14 @@ export default function App() {
         >
           {open ? <PanelLeftCloseIcon /> : <PanelLeftOpenIcon />}
         </Button>
+        <Separator orientation="vertical" className="mx-1 h-5" />
         <ShieldCheckIcon className="size-5" />
-        <h1 className="font-semibold">Guardian</h1>
-        <span className="hidden text-sm text-muted-foreground sm:inline">AI investigates, you decide.</span>
+        <div className="flex flex-col leading-tight">
+          <h1 className="text-sm font-semibold">Guardian</h1>
+          <span className="hidden text-xs text-muted-foreground sm:inline">AI investigates, you decide.</span>
+        </div>
         <div className="ml-auto flex items-center gap-2">
-          {usingFakeData && (
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-              Demo {fake.join(" + ")}
-            </span>
-          )}
+          {usingFakeData && <Badge variant="outline">Demo {fake.join(" + ")}</Badge>}
           <ThemeToggle />
         </div>
       </header>

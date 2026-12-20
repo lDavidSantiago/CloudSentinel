@@ -42,3 +42,14 @@ def ui_events(event: dict) -> list:
                 }
             )
     return out
+
+
+def error_event(message: str, exc: BaseException | None = None) -> dict:
+    """An error the chat draws as a red trace. `detail` is only the AWS error code or exception
+    class: raw exception text can carry ARNs and the account ID, so it stays in the logs."""
+    event = {"type": "error", "message": message}
+    if exc is not None:
+        response = getattr(exc, "response", None)  # botocore ClientError
+        code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+        event["detail"] = str(code or type(exc).__name__)[:80]
+    return event

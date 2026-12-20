@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { ArrowUpIcon, BrainIcon, WrenchIcon, XIcon } from "lucide-react"
+import {
+  ArrowUpIcon,
+  BrainIcon,
+  TriangleAlertIcon,
+  WrenchIcon,
+  XIcon,
+} from "lucide-react"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
 import {
   InputGroup,
@@ -29,7 +37,7 @@ import {
 } from "@/components/ui/trace"
 import { getTools, streamAgent } from "@/lib/api"
 import { commandPrompt, parseCommand, suggestTools } from "@/lib/commands"
-import { applyEvent, type Part, type ToolInfo } from "@/lib/stream"
+import { applyEvent, endStream, type Part, type ToolInfo } from "@/lib/stream"
 
 type ChatMessage = { id: string; role: "user" | "assistant"; parts: Part[] }
 
@@ -90,6 +98,31 @@ function ReasoningTrace({ part }: { part: Extract<Part, { type: "reasoning" }> }
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="whitespace-pre-wrap">{part.text}</TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
+function ErrorTrace({ part }: { part: Extract<Part, { type: "error" }> }) {
+  return (
+    <Trace role="alert">
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine status="error">
+            <TraceIcon>
+              <TriangleAlertIcon />
+            </TraceIcon>
+            <TraceTitle>{part.message}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="flex flex-col gap-1 text-sm">
+          {part.detail && (
+            <span>
+              Reason: <span className="font-mono text-foreground">{part.detail}</span>
+            </span>
+          )}
+          <span>Earlier steps of this reply are shown above. Try again, or check the agent logs.</span>
+        </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
   )
@@ -190,8 +223,16 @@ export function AgentChat() {
       await streamAgent(prompt, sessionId, (ev) => update((parts) => applyEvent(parts, ev)))
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
-      update((parts) => applyEvent(parts, { type: "text", text: `\n\nError: ${reason}` }))
+      const network = e instanceof TypeError // fetch throws TypeError when the request never reaches the agent
+      update((parts) =>
+        applyEvent(parts, {
+          type: "error",
+          message: network ? "Could not reach the agent." : reason,
+          detail: network ? reason : undefined,
+        })
+      )
     } finally {
+      update(endStream)
       setStreaming(false)
     }
   }
@@ -234,23 +275,21 @@ export function AgentChat() {
           <MessageScrollerViewport>
             <MessageScrollerContent className="p-2">
               {messages.length === 0 && (
-                <div className="m-auto flex max-w-sm flex-col items-center gap-3 py-10 text-center">
-                  <p className="text-sm text-muted-foreground">
-                    Ask Guardian about your account. It can only read and propose fixes; you approve them.
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2">
+                <Empty className="m-auto max-w-md">
+                  <EmptyHeader>
+                    <EmptyTitle>Ask Guardian about your account</EmptyTitle>
+                    <EmptyDescription>
+                      It can only read and propose fixes; you approve them. Type / to run a tool.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent className="grid w-full gap-2">
                     {SUGGESTIONS.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => send(s)}
-                        className="rounded-full border px-3 py-1 text-xs hover:bg-muted"
-                      >
+                      <Button key={s} variant="outline" className="justify-start" onClick={() => send(s)}>
                         {s}
-                      </button>
+                      </Button>
                     ))}
-                  </div>
-                </div>
+                  </EmptyContent>
+                </Empty>
               )}
               {messages.map((msg) => (
                 <MessageScrollerItem key={msg.id} messageId={msg.id} scrollAnchor={msg.role === "user"}>
@@ -272,6 +311,8 @@ export function AgentChat() {
                             <ToolTrace key={p.id} part={p} />
                           ) : p.type === "reasoning" ? (
                             <ReasoningTrace key={i} part={p} />
+                          ) : p.type === "error" ? (
+                            <ErrorTrace key={i} part={p} />
                           ) : (
                             <Markdown
                               key={i}

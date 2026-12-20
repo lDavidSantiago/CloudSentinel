@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react"
-import { RefreshCwIcon, ServerIcon } from "lucide-react"
+import { AlertCircleIcon, RefreshCwIcon, ServerIcon } from "lucide-react"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { getInstance, type Instance } from "@/lib/api"
@@ -60,7 +62,7 @@ export function InstanceCard() {
           <ServerIcon className="size-3.5" /> Audited instance
         </CardDescription>
         <CardTitle className="flex flex-wrap items-center gap-2">
-          <span>{data?.name ?? (error ? "Unavailable" : "Loading...")}</span>
+          <span>{data ? (data.name ?? "Unnamed instance") : error ? "Unavailable" : "Loading..."}</span>
           {data && <span className="font-mono text-xs font-normal text-muted-foreground">{data.instance_id}</span>}
         </CardTitle>
         <CardAction>
@@ -70,7 +72,19 @@ export function InstanceCard() {
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
-        {error && <p className="text-destructive">{error}</p>}
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircleIcon />
+            <AlertTitle>Could not load the instance</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        {!data && !error && (
+          <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading instance">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-24 w-full" />
+          </div>
+        )}
         {data && (
           <>
             <div className="flex flex-wrap items-center gap-2">

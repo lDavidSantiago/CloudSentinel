@@ -1,4 +1,4 @@
-"""Honeypot collector Lambda (EventBridge Scheduler, every 2 minutes).
+"""Honeypot collector Lambda (EventBridge rule, every 2 minutes).
 
 1. Takes a lease on Counters collector_checkpoint so two runs never overlap.
 2. Reads only closed 10-minute windows from the honeypot log group (FilterLogEvents),
@@ -22,6 +22,7 @@ from botocore.exceptions import ClientError
 
 import explain
 from fingerprint import cache_key, fingerprint, fixed_explanation
+from guardian_shared.findings import finding_title
 from guardian_shared.http import log
 from rules import (
     SUSPICIOUS_SCORE,
@@ -118,7 +119,7 @@ _NAMES = {
 }
 
 _REPLACE = (
-    "SET #type = :type, #source = :source, #resource = :resource, #severity = :severity,"
+    "SET #type = :type, title = :title, #source = :source, #resource = :resource, #severity = :severity,"
     " #action = :action, #evidence = :evidence, explanation = :explanation,"
     " updated_at = :now, last_seen = :last,"
     " #status = if_not_exists(#status, :open),"
@@ -147,6 +148,7 @@ def store_incident(findings, ip: str, evidence: dict, explanation: dict, now: st
             ExpressionAttributeNames=_NAMES,
             ExpressionAttributeValues={
                 ":type": "honeypot_attacker",
+                ":title": finding_title("honeypot_attacker"),
                 ":source": "honeypot",
                 ":resource": ip,
                 ":severity": severity(evidence["score"]),

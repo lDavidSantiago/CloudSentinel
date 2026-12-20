@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { computeScore, toPanelData } from "./findings.ts"
+import { computeScore, groupByType, toPanelData } from "./findings.ts"
 
 test("computeScore counts only open and pending, minimum 0", () => {
   assert.equal(computeScore([]), 100)
@@ -23,6 +23,7 @@ test("toPanelData reads the old tool shape and computes the score", () => {
   assert.equal(data.total, 12)
   assert.equal(data.score, 85)
   assert.equal(data.findings[0].source, "scan")
+  assert.equal(data.findings[0].title, "Sg Open Ssh") // no title sent: derived from the type
   assert.deepEqual(data.stats, {})
 })
 
@@ -36,4 +37,12 @@ test("toPanelData keeps the findings Lambda score and numeric stats", () => {
   assert.equal(data.score, 40)
   assert.equal(data.total, 3)
   assert.deepEqual(data.stats, { pending_actions: 1, "honeypot events": 12 })
+})
+
+test("groupByType orders groups by worst severity and items inside by severity", () => {
+  const f = (type: string, severity: string, id: string) =>
+    toPanelData({ findings: [{ finding_id: id, type, severity }] }).findings[0]
+  const groups = groupByType([f("cost_idle", "cost", "1"), f("sg", "medium", "2"), f("sg", "critical", "3"), f("iam", "high", "4")])
+  assert.deepEqual(groups.map(([t]) => t), ["sg", "iam", "cost_idle"])
+  assert.deepEqual(groups[0][1].map((x) => x.finding_id), ["3", "2"])
 })

@@ -383,3 +383,13 @@ def test_findings_role_is_read_only_without_scan():
     assert ddb == ["dynamodb:GetItem", "dynamodb:Query"]
     query = next(s for s in doc["Statement"] if s["Sid"] == "QueryStatusIndexes")
     assert all(r.endswith("/index/status-index") for r in sub_string(query["Resource"]))
+
+def test_every_type_has_a_title_and_old_rows_get_one():
+    from agent_view import trim
+    from guardian_shared.findings import FINDING_TITLES, FINDING_TYPES, finding_title
+
+    assert set(FINDING_TITLES) == set(FINDING_TYPES)
+    assert finding_title("root_no_mfa") == "Root User Vulnerability"
+    assert finding_title("new_kind") == "New Kind"
+    assert trim({"type": "s3_public"})["title"] == "Public S3 Bucket"  # row written before titles
+    assert trim({"type": "s3_public", "title": "Custom"})["title"] == "Custom"

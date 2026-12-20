@@ -218,6 +218,7 @@ def test_check_cves_lists_fixable_first_and_skips_usn_records(tools, monkeypatch
     monkeypatch.setattr(handler, "_ssm", FakeSsm(["Success"], output=PACKAGES))
     monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "i-0123456789abcdef0")
     monkeypatch.setattr(handler, "_osv", fake_osv(calls))
+    monkeypatch.setattr(handler, "epss_scores", lambda ids: {"CVE-2024-32487": {"epss": 0.0123, "percentile": 0.8}})
     monkeypatch.setattr(handler, "CHECK_WAIT_SECONDS", 1)
     out = handler.handler({}, gateway_context("check_cves"))["result"]
     assert out["packages_scanned"] == 3 and out["total_cves"] == 2 and out["fixable_cves"] == 1
@@ -227,8 +228,10 @@ def test_check_cves_lists_fixable_first_and_skips_usn_records(tools, monkeypatch
         "cve": "CVE-2024-32487", "url": "https://ubuntu.com/security/CVE-2024-32487", "package": "less", "installed": "590-2ubuntu2", "fixed_in": "590-2ubuntu2.1",
         "fix_available": True, "severity": "medium",
         "cvss": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H", "details": first["details"],
+        "epss": 0.0123, "epss_percentile": 0.8,
     }
     assert out["cves"][1]["fix_available"] is False and out["untrusted"] is True
+    assert out["cves"][1]["epss"] is None  # no EPSS score: still listed
     assert "vulns/USN-6756-1" not in calls
 
 
@@ -237,6 +240,7 @@ def test_check_cves_single_package_and_bad_input(tools, monkeypatch):
     monkeypatch.setattr(handler, "_ssm", FakeSsm(["Success"], output=PACKAGES))
     monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "i-0123456789abcdef0")
     monkeypatch.setattr(handler, "_osv", fake_osv([]))
+    monkeypatch.setattr(handler, "epss_scores", lambda ids: {})
     assert handler.check_cves("less")["total_cves"] == 1
     assert "not installed" in handler.check_cves("nginx")["error"]
     assert "error" in handler.check_cves("less; id")
@@ -288,3 +292,43 @@ def test_get_instance_describes_the_audited_server(tools, monkeypatch):
 
     monkeypatch.setattr(handler, "CHECK_INSTANCE_ID", "")
     assert "error" in handler.get_instance()
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_epss_scores_one_request_validated_ids_and_outage(tools, monkeypatch):
+    import json
+    import urllib.error
+
+    handler, _ = tools
+    urls = []
+
+    def fake_urlopen(req, timeout):
+        urls.append(req.full_url)
+        rows = [{"cve": "CVE-2025-48384", "epss": "0.071230000", "percentile": "0.912340000"},
+                {"cve": "CVE-9999-0000", "epss": "1", "percentile": "1"}]  # not asked for: ignored
+        return FakeResponse(json.dumps({"status": "OK", "data": rows}).encode())
+
+    monkeypatch.setattr(handler.urllib.request, "urlopen", fake_urlopen)
+    out = handler.epss_scores(["CVE-2025-48384", "CVE-2025-48384", "x&cve=evil", "USN-1-1"])
+    assert out == {"CVE-2025-48384": {"epss": 0.0712, "percentile": 0.9123}}
+    assert urls == ["https://api.first.org/data/v1/epss?cve=CVE-2025-48384"]
+    assert handler.epss_scores(["not-a-cve"]) == {} and len(urls) == 1  # nothing valid: no request
+
+    def down(req, timeout):
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(handler.urllib.request, "urlopen", down)
+    assert handler.epss_scores(["CVE-2025-48384"]) == {}

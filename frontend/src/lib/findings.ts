@@ -8,6 +8,7 @@ export type PanelFinding = {
   finding_id: string
   source: string
   type: string
+  title: string
   resource: string
   resource_name?: string | null
   severity: Severity
@@ -41,6 +42,11 @@ export function toPanelData(result: Record<string, unknown>): PanelData {
     finding_id: String(f.finding_id ?? ""),
     source: String(f.source ?? (f.type === "honeypot_attacker" ? "honeypot" : "scan")),
     type: String(f.type ?? ""),
+    // older rows and the old tool have no title: "sg_open_ssh" -> "Sg Open Ssh"
+    title:
+      typeof f.title === "string" && f.title
+        ? f.title
+        : String(f.type ?? "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
     resource: String(f.resource ?? ""),
     resource_name: typeof f.resource_name === "string" ? f.resource_name : null,
     severity: (String(f.severity ?? "low") as Severity),
@@ -72,4 +78,21 @@ export function toPanelData(result: Record<string, unknown>): PanelData {
   // when there are more; the findings Lambda sends the real score.
   const score = typeof result.score === "number" ? result.score : computeScore(findings)
   return { score, total, findings, stats }
+}
+
+export const SEVERITY_ORDER: Severity[] = ["critical", "high", "medium", "low", "cost"]
+const rank = (s: string) => {
+  const i = SEVERITY_ORDER.indexOf(s as Severity)
+  return i < 0 ? SEVERITY_ORDER.length : i
+}
+
+// Group by type; worst severity first inside a group, and groups ordered by their worst finding.
+export function groupByType(findings: PanelFinding[]): [string, PanelFinding[]][] {
+  const groups = new Map<string, PanelFinding[]>()
+  for (const f of findings) groups.set(f.type, [...(groups.get(f.type) ?? []), f])
+  const list = [...groups].map(([type, fs]) => {
+    fs.sort((a, b) => rank(a.severity) - rank(b.severity) || a.created_at.localeCompare(b.created_at))
+    return [type, fs] as [string, PanelFinding[]]
+  })
+  return list.sort(([ta, a], [tb, b]) => rank(a[0].severity) - rank(b[0].severity) || b.length - a.length || ta.localeCompare(tb))
 }

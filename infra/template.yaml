@@ -414,48 +414,18 @@ Resources:
           HONEYPOT_LOG_GROUP: !Ref HoneypotLogGroupName
           EXPLAIN_MODEL_ID: !Ref ExplainModelProfileId
           DAILY_AI_CALLS: !Ref DailyAiCalls
-
-  # The scheduler may invoke the collector and nothing else.
-  CollectorSchedulerRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: scheduler.amazonaws.com
-            Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                aws:SourceAccount: !Ref AWS::AccountId
-      Policies:
-        - PolicyName: invoke-collector
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Sid: InvokeCollector
-                Effect: Allow
-                Action:
-                  - lambda:InvokeFunction
-                Resource: !GetAtt CollectorFunction.Arn
-
-  # No retries: the next run continues from the checkpoint.
-  CollectorSchedule:
-    Type: AWS::Scheduler::Schedule
-    Properties:
-      Description: Run the honeypot collector every 2 minutes
-      ScheduleExpression: rate(2 minutes)
-      FlexibleTimeWindow:
-        Mode: 'OFF'
-      State: ENABLED
-      Target:
-        Arn: !GetAtt CollectorFunction.Arn
-        RoleArn: !GetAtt CollectorSchedulerRole.Arn
-        Input: '{"source": "scheduler"}'
-        RetryPolicy:
-          MaximumRetryAttempts: 0
-          MaximumEventAgeInSeconds: 60
+      # EventBridge rule, not EventBridge Scheduler: AWS Academy labs deny scheduler:* actions.
+      # No retries: the next run continues from the checkpoint.
+      Events:
+        Every2Minutes:
+          Type: Schedule
+          Properties:
+            Description: Run the honeypot collector every 2 minutes
+            Schedule: rate(2 minutes)
+            Input: '{"source": "scheduler"}'
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+              MaximumEventAgeInSeconds: 60
 
 Outputs:
   FindingsTableName:

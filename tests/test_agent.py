@@ -124,3 +124,15 @@ def test_log_styles_pick_emoji_by_message():
     assert "🧠 memory: saved turn" in fmt("memory: saved turn")
     assert "❌" in fmt("memory: could not save", logging.ERROR)
     assert "\033[" not in fmt("usage [chat]: input=1")
+
+
+def test_error_event_sends_code_not_raw_message():
+    from guardian.stream import error_event
+
+    class ClientError(Exception):
+        response = {"Error": {"Code": "AccessDeniedException", "Message": "arn:aws:iam::123456789012:role/x"}}
+
+    assert error_event("nope") == {"type": "error", "message": "nope"}
+    ev = error_event("AWS failed", ClientError("arn:aws:iam::123456789012:role/x is not authorized"))
+    assert ev["detail"] == "AccessDeniedException" and "123456789012" not in str(ev)
+    assert error_event("x", ValueError("secret"))["detail"] == "ValueError"

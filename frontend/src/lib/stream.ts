@@ -11,6 +11,7 @@ export type Part =
       output?: unknown
       status: "running" | "done" | "error"
     }
+  | { type: "error"; message: string; detail?: string }
 
 // What the agent may send. Today it only sends plain strings (= text);
 // the other types light up the reasoning and tool traces once the agent emits them.
@@ -21,6 +22,7 @@ export type AgentEvent =
   | { type: "tool_end"; id: string; output?: unknown; error?: boolean }
   | { type: "tools"; tools: ToolInfo[]; error?: string }
   | { type: "tool_result"; name: string; result: Record<string, unknown> }
+  | { type: "error"; message: string; detail?: string }
 
 export type ToolInfo = { name: string; description: string }
 
@@ -51,10 +53,24 @@ export function applyEvent(parts: Part[], ev: AgentEvent): Part[] {
           ? { ...p, output: ev.output, status: ev.error ? "error" : "done" }
           : p
       )
-    case "tools":
-    case "tool_result":
+    case "error":
+      // Nothing still running will finish now: fail open tools, close the thought.
+      return [
+        ...closeReasoning(parts).map((p) =>
+          p.type === "tool" && p.status === "running" ? { ...p, status: "error" as const } : p
+        ),
+        { type: "error", message: ev.message, detail: ev.detail },
+      ]
+    default: // tools, tool_result, and event types from a newer agent
       return parts
   }
+}
+
+// The stream ended with a tool still running: the connection dropped mid-reply.
+export function endStream(parts: Part[]): Part[] {
+  return parts.some((p) => p.type === "tool" && p.status === "running")
+    ? applyEvent(parts, { type: "error", message: "The reply stopped before the tool finished.", detail: "stream closed" })
+    : parts
 }
 
 // Splits Server-Sent Events. Returns the complete events and the unfinished tail to keep buffering.

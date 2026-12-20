@@ -4,13 +4,15 @@ The only read is a Query on status-index to find open scan findings that disappe
 
 from botocore.exceptions import ClientError
 
+from guardian_shared.findings import finding_title
+
 # Statuses a scan may (re)set to "open". A "fixed" finding whose problem is still
 # present is reopened. "pending" and "blocked" belong to a human/agent workflow and
 # are never changed by a scan.
 _REOPENABLE = ("open", "fixed")
 
 _NEW_OR_REOPEN = (
-    "SET #type = :type, #source = :source, #resource = :resource,"
+    "SET #type = :type, title = :title, #source = :source, #resource = :resource,"
     " resource_name = :resource_name, severity = :severity, #action = :action,"
     " evidence = :evidence, updated_at = :now, #status = :open,"
     " created_at = if_not_exists(created_at, :now),"
@@ -19,7 +21,7 @@ _NEW_OR_REOPEN = (
     " fixed_at = :null, approved_by = :null"
 )
 
-_REFRESH_ONLY = "SET evidence = :evidence, resource_name = :resource_name, updated_at = :now"
+_REFRESH_ONLY = "SET evidence = :evidence, resource_name = :resource_name, title = :title, updated_at = :now"
 
 _NAMES = {
     "#type": "type",
@@ -41,6 +43,7 @@ def upsert_finding(table, finding: dict) -> str:
             ExpressionAttributeNames=_NAMES,
             ExpressionAttributeValues={
                 ":type": finding["type"],
+                ":title": finding.get("title") or finding_title(finding["type"]),
                 ":source": finding["source"],
                 ":resource": finding["resource"],
                 ":resource_name": finding["resource_name"],
@@ -76,6 +79,7 @@ def _refresh_only(table, key: dict, finding: dict) -> str:
         ExpressionAttributeValues={
             ":evidence": finding["evidence"],
             ":resource_name": finding["resource_name"],
+            ":title": finding.get("title") or finding_title(finding["type"]),
             ":now": finding["updated_at"],
         },
         ReturnValues="ALL_OLD",

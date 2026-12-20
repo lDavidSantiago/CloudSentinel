@@ -3,7 +3,7 @@
 Pure logic, no boto3. Lives with the findings Lambda because no other Lambda uses it.
 """
 
-from guardian_shared.findings import FINDING_TYPES, SEVERITIES, SOURCES, STATUSES
+from guardian_shared.findings import FINDING_TYPES, SEVERITIES, SOURCES, STATUSES, finding_title
 from guardian_shared.http import to_json_safe
 
 MAX_LIMIT = 10
@@ -65,6 +65,8 @@ def trim(finding: dict) -> dict:
     """Small version of a finding. Honeypot data is marked untrusted (written by attackers)."""
     finding = to_json_safe(finding)
     out = {k: _truncate(finding.get(k)) for k in _FIELDS}
+    # rows written before titles existed have none
+    out["title"] = _truncate(finding.get("title") or finding_title(str(finding.get("type") or "")))
 
     explanation = finding.get("explanation")
     summary = explanation.get("summary") if isinstance(explanation, dict) else None
