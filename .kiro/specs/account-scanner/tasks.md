@@ -18,3 +18,10 @@
 - [x] 5. Tests in `tests/test_scan.py` with `moto` (all requirements)
 - [x] 6. Validate: `cfn-lint infra/template.yaml` and `pytest`
 - [ ] 7. Deploy and try against the real account (`sam build` needs Python 3.12 or Docker)
+
+## Checks added with add-scanner-check (Requirements 7–10)
+- [x] 7. `guardian_shared/prices.py` (static us-east-1 prices) and `guardian_shared/explanations.py` (default explanations).
+- [x] 8. `checks.py`: `sg_open_rdp`, `s3_public`, `root_no_mfa`, `old_access_key`, `ec2_idle`, `ebs_unattached`, `eip_unused`, registered in `CHECKS`.
+- [x] 9. `handler.py`: isolate failing checks, resolve open findings that disappeared (`store.resolve_finding`).
+- [x] 10. `ScanRole` + `iam/scan-policy.json` with the new read actions; `security.md` lists the three unrestrictable `Get*` actions.
+- [x] 11. Tests: detect / not detect per check, honeypot skip, failing check, resolve.

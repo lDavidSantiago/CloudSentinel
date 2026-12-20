@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+from guardian_shared.explanations import default_explanation
+
 FINDING_TYPES = (
     "sg_open_ssh",
     "sg_open_rdp",
@@ -66,7 +68,7 @@ def make_finding(
         "severity": severity,
         "monthly_cost": monthly_cost,
         "evidence": evidence,
-        "explanation": None,
+        "explanation": default_explanation(finding_type),
         "action": action,
         "status": "open",
         "created_at": now,

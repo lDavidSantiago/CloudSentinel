@@ -6,3 +6,6 @@ __pycache__/
 .pytest_cache/
 .build/
 .aws-sam/
+node_modules/
+dist/
+build.toml
