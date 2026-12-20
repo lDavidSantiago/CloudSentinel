@@ -311,6 +311,22 @@ def test_sg_open_rdp_detects_and_ignores_ssh_only():
 
 
 @pytest.mark.parametrize(
+    "perm",
+    [
+        {"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+        {"IpProtocol": "tcp", "FromPort": 0, "ToPort": 65535, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+        {"IpProtocol": "tcp", "FromPort": 20, "ToPort": 23, "Ipv6Ranges": [{"CidrIpv6": "::/0"}]},
+    ],
+)
+def test_ssh_through_a_broad_rule_is_manual(perm):
+    # Requirement 4.3 (approval-fixer): the fix Lambda never revokes broad rules.
+    exact = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+    finding = checks.sg_open_ssh_finding({"GroupId": "sg-1", "IpPermissions": [exact, perm]})
+    assert finding["action"] == "manual"
+    assert checks.sg_open_ssh_finding({"GroupId": "sg-1", "IpPermissions": [exact]})["action"] == "fix"
+
+
+@pytest.mark.parametrize(
     "policy_public, acl_public, bpa, expected",
     [
         (True, False, None, True),

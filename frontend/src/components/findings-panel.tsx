@@ -11,8 +11,9 @@ import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { getFindings } from "@/lib/api"
-import { groupByType, SEVERITY_ORDER, type PanelData, type PanelFinding } from "@/lib/findings"
+import { CONFIG } from "@/config"
+import { getFindings, runFix } from "@/lib/api"
+import { fixOperation, groupByType, SEVERITY_ORDER, type PanelData, type PanelFinding } from "@/lib/findings"
 import { cn } from "@/lib/utils"
 
 // Only the severities that need action now get color.
@@ -67,7 +68,7 @@ function ScoreCard({ data, loading, onRefresh }: { data: PanelData | null; loadi
   )
 }
 
-function FindingRow({ f }: { f: PanelFinding }) {
+function FindingRow({ f, onFixed }: { f: PanelFinding; onFixed: () => void }) {
   return (
     <li className="flex flex-col gap-1 border bg-card px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
@@ -88,6 +89,7 @@ function FindingRow({ f }: { f: PanelFinding }) {
           </>
         )}
       </div>
+      <FixControls finding={f} onDone={onFixed} />
     </li>
   )
 }
@@ -182,13 +184,69 @@ function FindingsList({ data, loading, error, onRetry }: ListProps) {
             <AccordionContent>
               <ul className="flex flex-col gap-2">
                 {items.map((f) => (
-                  <FindingRow key={f.finding_id} f={f} />
+                  <FindingRow key={f.finding_id} f={f} onFixed={onRetry} />
                 ))}
               </ul>
             </AccordionContent>
           </AccordionItem>
         ))}
       </Accordion>
+    </div>
+  )
+}
+
+const CONFIRM = {
+  apply: "Close SSH (port 22) to the internet on this security group? You can undo it later.",
+  undo: "Open SSH (port 22) to the internet again on this security group?",
+}
+
+// The human approval step: the AI never calls fix, only this button does.
+function FixControls({ finding, onDone }: { finding: PanelFinding; onDone: () => void }) {
+  const operation = fixOperation(finding)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [steps, setSteps] = useState<string[]>([])
+  if (!CONFIG.fixUrl || !operation) return null
+
+  async function run(op: "apply" | "undo") {
+    if (!window.confirm(CONFIRM[op])) return
+    setBusy(true)
+    setError("")
+    setSteps([])
+    try {
+      const res = await runFix(finding.finding_id, op)
+      if (res.result === "manual") setSteps(res.manual_steps ?? [])
+      else onDone()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2 pt-1 text-xs">
+      <div>
+        <Button
+          size="sm"
+          variant={operation === "apply" ? "default" : "outline"}
+          disabled={busy}
+          onClick={() => run(operation)}
+        >
+          {busy ? "Working…" : operation === "apply" ? "Close SSH" : "Undo fix"}
+        </Button>
+      </div>
+      {error && <p className="text-destructive">Fix failed: {error}</p>}
+      {steps.length > 0 && (
+        <div>
+          <p className="font-medium">Guardian can't close this safely by itself. Do it by hand:</p>
+          <ol className="list-decimal pl-5 text-muted-foreground">
+            {steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
     </div>
   )
 }

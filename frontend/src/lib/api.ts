@@ -35,6 +35,26 @@ export async function getFindings(): Promise<PanelData> {
   return toPanelData(await callTool("list_findings", { limit: 10 }))
 }
 
+// The fix Lambda: a human clicked Fix or Undo. Only the finding ID goes out; the Lambda
+// reads the security group from DynamoDB. 409 "manual" is an answer, not an error.
+export type FixResult = { result: "fixed" | "reopened" | "manual"; finding_id: string; manual_steps?: string[] }
+
+export async function runFix(findingId: string, operation: "apply" | "undo"): Promise<FixResult> {
+  if (!CONFIG.fixUrl) throw new Error("No fix URL configured (VITE_FIX_URL).")
+  const res = await fetch(CONFIG.fixUrl, {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ finding_id: findingId, operation }),
+  })
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (body.result === "manual") {
+    const steps = Array.isArray(body.manual_steps) ? body.manual_steps.map(String) : []
+    return { result: "manual", finding_id: findingId, manual_steps: steps }
+  }
+  if (!res.ok) throw new Error(typeof body.error === "string" ? body.error : await failMessage(res))
+  return body as FixResult
+}
+
 // The audited EC2 instance (get_instance tool).
 export type Instance = {
   instance_id: string

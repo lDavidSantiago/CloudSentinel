@@ -16,7 +16,20 @@ export type PanelFinding = {
   summary: string | null
   action: string
   status: string
+  approved_by: string | null
   created_at: string
+}
+
+// Finding types the fix Lambda can change today (approval-fixer MVP).
+const FIXABLE_TYPES = new Set(["sg_open_ssh"])
+
+// Which button the card shows: "apply" (close it), "undo" (only for fixes Guardian made,
+// because those saved what to restore), or none.
+export function fixOperation(f: Pick<PanelFinding, "type" | "action" | "status" | "approved_by">): "apply" | "undo" | null {
+  if (!FIXABLE_TYPES.has(f.type)) return null
+  if (f.action === "fix" && (f.status === "open" || f.status === "pending")) return "apply"
+  if (f.status === "fixed" && f.approved_by === "dashboard") return "undo"
+  return null
 }
 
 export type PanelData = {
@@ -59,6 +72,7 @@ export function toPanelData(result: Record<string, unknown>): PanelData {
           : null,
     action: String(f.action ?? ""),
     status: String(f.status ?? ""),
+    approved_by: typeof f.approved_by === "string" ? f.approved_by : null,
     created_at: String(f.created_at ?? ""),
   }))
   const total = Number(result.total_matching ?? result.total ?? findings.length)
