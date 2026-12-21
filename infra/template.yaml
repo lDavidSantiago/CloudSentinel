@@ -414,9 +414,31 @@ Resources:
           HONEYPOT_LOG_GROUP: !Ref HoneypotLogGroupName
           EXPLAIN_MODEL_ID: !Ref ExplainModelProfileId
           DAILY_AI_CALLS: !Ref DailyAiCalls
+      # EventBridge rule, not EventBridge Scheduler: AWS Academy labs deny scheduler:* actions.
+      # No retries: the next run continues from the checkpoint.
+      Events:
+        Every2Minutes:
+          Type: Schedule
+          Properties:
+            Description: Run the honeypot collector every 2 minutes
+            Schedule: rate(2 minutes)
+            Input: '{"source": "scheduler"}'
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+              MaximumEventAgeInSeconds: 60
 
-  # The scheduler may invoke the collector and nothing else.
-  CollectorSchedulerRole:
+  # ---------------------------------------------------------------- fix
+  # The only Lambda that changes AWS resources, and only after a human approves in the
+  # dashboard. MVP: close SSH open to the internet (sg_open_ssh) and undo it.
+  # Never an agent tool: no role gets lambda:InvokeFunction on it and no ARN is exported.
+  FixLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-fix'
+      RetentionInDays: 14
+
+  # Keep the policy identical to iam/fix-policy.json (tests/test_fix.py checks it).
+  FixRole:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -424,38 +446,75 @@ Resources:
         Statement:
           - Effect: Allow
             Principal:
-              Service: scheduler.amazonaws.com
+              Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                aws:SourceAccount: !Ref AWS::AccountId
       Policies:
-        - PolicyName: invoke-collector
+        - PolicyName: fix-policy
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: InvokeCollector
+              - Sid: ReadSecurityGroups
                 Effect: Allow
                 Action:
-                  - lambda:InvokeFunction
-                Resource: !GetAtt CollectorFunction.Arn
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSecurityGroupRules
+                Resource: '*'
+              # Revoke closes SSH; Authorize is only for undo. The tag condition keeps the
+              # honeypot untouched even if the code had a bug.
+              - Sid: ChangeSshRules
+                Effect: Allow
+                Action:
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:AuthorizeSecurityGroupIngress
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/*'
+                Condition:
+                  StringNotEquals:
+                    ec2:ResourceTag/guardian:role: honeypot
+              - Sid: ReadWriteFindings
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${FindingsTable.Arn}'
+              # Approve an agent proposal from the chat: read it, then mark it approved.
+              - Sid: ApproveProposals
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub '${PendingActionsTable.Arn}'
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-fix:*'
 
-  # No retries: the next run continues from the checkpoint.
-  CollectorSchedule:
-    Type: AWS::Scheduler::Schedule
+  FixFunction:
+    Type: AWS::Serverless::Function
     Properties:
-      Description: Run the honeypot collector every 2 minutes
-      ScheduleExpression: rate(2 minutes)
-      FlexibleTimeWindow:
-        Mode: 'OFF'
-      State: ENABLED
-      Target:
-        Arn: !GetAtt CollectorFunction.Arn
-        RoleArn: !GetAtt CollectorSchedulerRole.Arn
-        Input: '{"source": "scheduler"}'
-        RetryPolicy:
-          MaximumRetryAttempts: 0
-          MaximumEventAgeInSeconds: 60
+      FunctionName: !Sub '${AWS::StackName}-fix'
+      Description: Applies fixes approved by a human in the dashboard (MVP close SSH, with undo)
+      CodeUri: ../lambdas/fix/
+      Handler: handler.handler
+      Timeout: 30
+      Role: !GetAtt FixRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref FixLogGroup
+      Environment:
+        Variables:
+          TABLE_FINDINGS: !Ref FindingsTable
+          TABLE_PENDING_ACTIONS: !Ref PendingActionsTable
+          GUARDIAN_SECRET: !Ref GuardianSecret
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins: [!Ref AllowedOrigin]
+          AllowMethods: [POST]
+          AllowHeaders: [content-type, x-guardian-secret]
+          MaxAge: 300
 
 Outputs:
   FindingsTableName:
@@ -505,3 +564,7 @@ Outputs:
   CollectorFunctionArn:
     Description: Used by the investigate role (lambda:InvokeFunction on this ARN only)
     Value: !GetAtt CollectorFunction.Arn
+  # No FixFunctionArn on purpose: fix is never an agent tool.
+  FixFunctionUrl:
+    Description: Function URL for the dashboard (POST {finding_id, operation} with x-guardian-secret)
+    Value: !GetAtt FixFunctionUrl.FunctionUrl

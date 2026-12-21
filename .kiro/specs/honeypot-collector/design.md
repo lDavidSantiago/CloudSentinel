@@ -2,7 +2,7 @@
 
 ## Overview
 ```
-EventBridge Scheduler (rate 2 min) --InvokeFunction--> collector Lambda
+EventBridge rule (rate 2 min) --InvokeFunction--> collector Lambda
    collector: lease + checkpoint (Counters) -> FilterLogEvents (honeypot-cowrie, closed windows)
            -> group by (src_ip, 10-min window) -> rules.score()
            -> score > 0: UpdateItem Findings honeypot_attacker#<ip>

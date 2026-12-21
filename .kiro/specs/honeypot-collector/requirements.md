@@ -1,7 +1,7 @@
 # Requirements: honeypot-collector
 
 ## Introduction
-The `collector` Lambda runs every 2 minutes (EventBridge Scheduler). It reads the new Cowrie events from the CloudWatch log group `honeypot-cowrie`, groups them by attacker IP in 10-minute windows, scores each group with fixed rules and stores `honeypot_attacker` findings and daily stats. Only suspicious activity reaches the AI (Haiku), and each kind of attack is explained once.
+The `collector` Lambda runs every 2 minutes (EventBridge rule). It reads the new Cowrie events from the CloudWatch log group `honeypot-cowrie`, groups them by attacker IP in 10-minute windows, scores each group with fixed rules and stores `honeypot_attacker` findings and daily stats. Only suspicious activity reaches the AI (Haiku), and each kind of attack is explained once.
 
 Follows `.kiro/skills/read-honeypot-logs/SKILL.md`, `security.md` and the cost limits in `tech.md`.
 
@@ -55,7 +55,7 @@ Follows `.kiro/skills/read-honeypot-logs/SKILL.md`, `security.md` and the cost l
 1. THE SYSTEM SHALL `ADD` to `honeypot_stats#<date>`: `events`, `incidents`, `suspicious` and `ai_calls` of the run.
 
 ## Requirement 6: schedule and permissions
-1. An `AWS::Scheduler::Schedule` SHALL invoke the Lambda with `rate(2 minutes)`, through a role that can only `lambda:InvokeFunction` on `CollectorFunction`.
+1. An EventBridge rule (SAM `Schedule` event) SHALL invoke the Lambda with `rate(2 minutes)`, with no retries; only that rule gets `lambda:InvokeFunction` on `CollectorFunction`. Not EventBridge Scheduler: AWS Academy labs deny `scheduler:*`.
 2. THE collector role SHALL have only: `logs:FilterLogEvents` on the `honeypot-cowrie` ARN; `dynamodb:UpdateItem` on `Findings`; `dynamodb:GetItem` and `dynamodb:UpdateItem` on `Counters`; `dynamodb:GetItem` and `dynamodb:PutItem` on `ExplanationCache`; `bedrock:InvokeModel` on the Haiku inference profile and its foundation models; logs on its own log group.
 3. `iam/collector-policy.json` SHALL match the template.
 

@@ -415,14 +415,12 @@ def test_collector_role_follows_security_rules():
     assert all("HoneypotLogGroupName" in str(r) for r in logs_stmt["Resource"])
 
 
-def test_scheduler_role_only_invokes_the_collector():
+def test_collector_runs_every_2_minutes_without_retries():
+    # EventBridge rule (SAM Schedule event), not EventBridge Scheduler: AWS Academy denies scheduler:*.
     template, _ = decode(str(TEMPLATE))
     res = template["Resources"]
-    role = res["CollectorSchedulerRole"]["Properties"]
-    assert role["AssumeRolePolicyDocument"]["Statement"][0]["Principal"]["Service"] == "scheduler.amazonaws.com"
-    [stmt] = role["Policies"][0]["PolicyDocument"]["Statement"]
-    assert stmt["Action"] == ["lambda:InvokeFunction"]
-    assert stmt["Resource"] == {"Fn::GetAtt": ["CollectorFunction", "Arn"]}
-    schedule = res["CollectorSchedule"]["Properties"]
-    assert schedule["ScheduleExpression"] == "rate(2 minutes)"
-    assert schedule["Target"]["RetryPolicy"]["MaximumRetryAttempts"] == 0
+    assert "CollectorSchedulerRole" not in res
+    event = res["CollectorFunction"]["Properties"]["Events"]["Every2Minutes"]
+    assert event["Type"] == "Schedule"
+    assert event["Properties"]["Schedule"] == "rate(2 minutes)"
+    assert event["Properties"]["RetryPolicy"]["MaximumRetryAttempts"] == 0

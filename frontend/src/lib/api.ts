@@ -35,6 +35,42 @@ export async function getFindings(): Promise<PanelData> {
   return toPanelData(await callTool("list_findings", { limit: 10 }))
 }
 
+// The fix Lambda: a human clicked Fix or Undo. Only the finding ID goes out; the Lambda
+// reads the security group from DynamoDB. 409 "manual" is an answer, not an error.
+export type RevokedRule = { rule_id: string; protocol: string; from_port: number; to_port: number; cidr: string }
+export type FixResult = {
+  result: "fixed" | "reopened" | "manual"
+  finding_id: string
+  manual_steps?: string[]
+  revoked_rules?: RevokedRule[]
+  security_group?: string
+}
+
+export function runFix(findingId: string, operation: "apply" | "undo"): Promise<FixResult> {
+  return postFix({ finding_id: findingId, operation }, findingId)
+}
+
+// The user pressed Approve on an agent proposal in the chat: the Lambda applies the saved plan.
+export function approveAction(actionId: string): Promise<FixResult> {
+  return postFix({ action_id: actionId }, "")
+}
+
+async function postFix(request: Record<string, string>, findingId: string): Promise<FixResult> {
+  if (!CONFIG.fixUrl) throw new Error("No fix URL configured (VITE_FIX_URL).")
+  const res = await fetch(CONFIG.fixUrl, {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  })
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (body.result === "manual") {
+    const steps = Array.isArray(body.manual_steps) ? body.manual_steps.map(String) : []
+    return { result: "manual", finding_id: String(body.finding_id ?? findingId), manual_steps: steps }
+  }
+  if (!res.ok) throw new Error(typeof body.error === "string" ? body.error : await failMessage(res))
+  return body as FixResult
+}
+
 // The audited EC2 instance (get_instance tool).
 export type Instance = {
   instance_id: string

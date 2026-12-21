@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { ArrowUpIcon, BrainIcon, WrenchIcon, XIcon } from "lucide-react"
+import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import {
+  ArrowUpIcon,
+  BrainIcon,
+  ShieldCheckIcon,
+  TriangleAlertIcon,
+  WrenchIcon,
+  XIcon,
+} from "lucide-react"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
 import {
   InputGroup,
@@ -27,9 +36,9 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-import { getTools, streamAgent } from "@/lib/api"
+import { approveAction, getTools, streamAgent, type FixResult } from "@/lib/api"
 import { commandPrompt, parseCommand, suggestTools } from "@/lib/commands"
-import { applyEvent, type Part, type ToolInfo } from "@/lib/stream"
+import { applyEvent, endStream, proposalOf, type Part, type Proposal, type ToolInfo } from "@/lib/stream"
 
 type ChatMessage = { id: string; role: "user" | "assistant"; parts: Part[] }
 
@@ -92,6 +101,132 @@ function ReasoningTrace({ part }: { part: Extract<Part, { type: "reasoning" }> }
         <TraceCollapsibleContent className="whitespace-pre-wrap">{part.text}</TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
+  )
+}
+
+function ErrorTrace({ part }: { part: Extract<Part, { type: "error" }> }) {
+  return (
+    <Trace role="alert">
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine status="error">
+            <TraceIcon>
+              <TriangleAlertIcon />
+            </TraceIcon>
+            <TraceTitle>{part.message}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="flex flex-col gap-1 text-sm">
+          {part.detail && (
+            <span>
+              Reason: <span className="font-mono text-foreground">{part.detail}</span>
+            </span>
+          )}
+          <span>Earlier steps of this reply are shown above. Try again, or check the agent logs.</span>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
+// The human approval step for an agent proposal: nothing changes in AWS until Approve is pressed.
+function ApprovalCard({ proposal }: { proposal: Proposal }) {
+  const [state, setState] = useState<"waiting" | "busy" | "done" | "manual" | "error">("waiting")
+  const [error, setError] = useState("")
+  const [result, setResult] = useState<FixResult | null>(null)
+
+  async function approve() {
+    setState("busy")
+    setError("")
+    try {
+      const res = await approveAction(proposal.action_id)
+      setResult(res)
+      setState(res.result === "manual" ? "manual" : "done")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setState("error")
+    }
+  }
+
+  const group = proposal.group
+  const title = {
+    waiting: "Waiting on your approval",
+    busy: "Applying the change...",
+    done: `Done: SSH closed on ${group}`,
+    manual: "Guardian can't do this safely anymore",
+    error: "The change was not applied",
+  }[state]
+  const removed = result?.revoked_rules ?? []
+
+  return (
+    <div role="region" aria-label="Approval" className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+      <TraceLine status={state === "busy" ? "running" : state === "error" || state === "manual" ? "error" : undefined}>
+        <TraceIcon>
+          <ShieldCheckIcon />
+        </TraceIcon>
+        <TraceTitle className="font-medium text-foreground">{title}</TraceTitle>
+      </TraceLine>
+      {state === "done" ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-muted-foreground">Summary of the changes Guardian made:</p>
+          <ul className="list-disc pl-5">
+            {removed.length === 0 && <li>Nothing to remove: SSH was already closed.</li>}
+            {removed.map((r) => (
+              <li key={r.rule_id}>
+                Removed rule <span className="font-mono">{r.rule_id}</span> (TCP {r.from_port} from {r.cidr})
+              </li>
+            ))}
+            <li>Every other rule was left as it was. Undo is in the findings panel.</li>
+          </ul>
+        </div>
+      ) : state === "manual" ? (
+        <ol className="list-decimal pl-5 text-muted-foreground">
+          {(result?.manual_steps ?? []).map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      ) : (
+        <>
+          {proposal.open_ports.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <p className="text-muted-foreground">
+                Open to the internet on <span className="font-medium text-foreground">{group}</span>:{" "}
+                {proposal.open_ports.length} {proposal.open_ports.length === 1 ? "port" : "ports"}
+              </p>
+              <ul className="flex flex-col gap-1.5">
+                {proposal.open_ports.map((o, i) => (
+                  <li key={i} className="flex gap-3 rounded-md border bg-background px-2.5 py-1.5">
+                    <span className="w-16 shrink-0 font-mono font-medium tabular-nums">
+                      {o.port}
+                      <span className="block text-xs font-normal text-muted-foreground">{o.protocol}</span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      {o.risk}
+                      <span className="block text-xs text-muted-foreground">
+                        from {o.source}
+                        {o.closes ? " · Guardian will close this" : " · stays open"}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="text-muted-foreground">If you approve, Guardian will:</p>
+          <ol className="list-decimal pl-5">
+            {proposal.steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+          {error && <p className="text-destructive">{error}</p>}
+          <div>
+            <Button size="sm" onClick={approve} disabled={state === "busy"}>
+              {state === "busy" ? "Working..." : state === "error" ? "Try again" : "Approve"}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 
@@ -190,8 +325,16 @@ export function AgentChat() {
       await streamAgent(prompt, sessionId, (ev) => update((parts) => applyEvent(parts, ev)))
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
-      update((parts) => applyEvent(parts, { type: "text", text: `\n\nError: ${reason}` }))
+      const network = e instanceof TypeError // fetch throws TypeError when the request never reaches the agent
+      update((parts) =>
+        applyEvent(parts, {
+          type: "error",
+          message: network ? "Could not reach the agent." : reason,
+          detail: network ? reason : undefined,
+        })
+      )
     } finally {
+      update(endStream)
       setStreaming(false)
     }
   }
@@ -234,23 +377,21 @@ export function AgentChat() {
           <MessageScrollerViewport>
             <MessageScrollerContent className="p-2">
               {messages.length === 0 && (
-                <div className="m-auto flex max-w-sm flex-col items-center gap-3 py-10 text-center">
-                  <p className="text-sm text-muted-foreground">
-                    Ask Guardian about your account. It can only read and propose fixes; you approve them.
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2">
+                <Empty className="m-auto max-w-md">
+                  <EmptyHeader>
+                    <EmptyTitle>Ask Guardian about your account</EmptyTitle>
+                    <EmptyDescription>
+                      It can only read and propose fixes; you approve them. Type / to run a tool.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent className="grid w-full gap-2">
                     {SUGGESTIONS.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => send(s)}
-                        className="rounded-full border px-3 py-1 text-xs hover:bg-muted"
-                      >
+                      <Button key={s} variant="outline" className="justify-start" onClick={() => send(s)}>
                         {s}
-                      </button>
+                      </Button>
                     ))}
-                  </div>
-                </div>
+                  </EmptyContent>
+                </Empty>
               )}
               {messages.map((msg) => (
                 <MessageScrollerItem key={msg.id} messageId={msg.id} scrollAnchor={msg.role === "user"}>
@@ -269,9 +410,17 @@ export function AgentChat() {
                       <MessageContent className="gap-2">
                         {msg.parts.map((p, i) =>
                           p.type === "tool" ? (
-                            <ToolTrace key={p.id} part={p} />
+                            <Fragment key={p.id}>
+                              <ToolTrace part={p} />
+                              {(() => {
+                                const proposal = proposalOf(p)
+                                return proposal && <ApprovalCard proposal={proposal} />
+                              })()}
+                            </Fragment>
                           ) : p.type === "reasoning" ? (
                             <ReasoningTrace key={i} part={p} />
+                          ) : p.type === "error" ? (
+                            <ErrorTrace key={i} part={p} />
                           ) : (
                             <Markdown
                               key={i}

@@ -30,7 +30,7 @@ from guardian.hooks import GuardianMemoryHookProvider, StepLimitHookProvider, To
 from guardian.logging_setup import logger
 from guardian.models import ChatRequest, Usage
 from guardian.prompts import CHAT_SYSTEM_PROMPT
-from guardian.stream import ui_events
+from guardian.stream import error_event, ui_events
 
 LOCAL_SESSION_ID = "local-dev-session-0000000000000000000001"  # AgentCore requires >= 33 chars
 
@@ -99,15 +99,21 @@ async def invoke(payload: dict, context=None):
     try:
         request = ChatRequest(message=(payload or {}).get("message"))
     except ValidationError as exc:
-        yield f"Invalid request: {exc.errors()[0]['msg']}"
+        yield error_event(f"Invalid request: {exc.errors()[0]['msg']}")
         return
 
     session_id = getattr(context, "session_id", None) or LOCAL_SESSION_ID
     logger.info("=" * 70)
     logger.info("message (session ...%s): %s", session_id[-8:], request.message[:120])
 
-    if not budget.try_consume():
-        yield "Guardian reached today's AI limit. Try again tomorrow or check the dashboard."
+    try:
+        allowed = budget.try_consume()
+    except Exception as exc:  # e.g. expired or denied AWS credentials: fail closed, no model call
+        logger.error("budget check failed: %s", str(exc)[:300])
+        yield error_event("Guardian can't reach AWS right now (credentials expired or access denied). Check the agent logs.", exc)
+        return
+    if not allowed:
+        yield error_event("Guardian reached today's AI limit. Try again tomorrow or check the dashboard.")
         return
 
     hooks = [StepLimitHookProvider(MAX_STEPS), ToolLoggingHookProvider(label="chat")]
@@ -137,9 +143,9 @@ async def invoke(payload: dict, context=None):
                     result = event["result"]
                 for ui_event in ui_events(event):
                     yield ui_event
-    except Exception:
+    except Exception as exc:
         logger.exception("invocation failed")
-        yield "\n\nSorry, something failed on Guardian's side. Check the agent logs."
+        yield error_event("Something failed on Guardian's side. Check the agent logs.", exc)
     finally:
         if result is not None:
             budget.record(Usage.from_result(result), "chat")

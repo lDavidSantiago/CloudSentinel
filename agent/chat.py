@@ -44,6 +44,9 @@ def print_stream(lines) -> None:
             chunk = json.loads(line[5:].strip())
             if isinstance(chunk, str):
                 print(chunk, end="", flush=True)
+            elif isinstance(chunk, dict) and chunk.get("type") == "error":
+                detail = f" ({chunk['detail']})" if chunk.get("detail") else ""
+                print(f"\n[error] {chunk.get('message')}{detail}\n", end="", flush=True)
             elif isinstance(chunk, dict) and chunk.get("type") == "tool_start":
                 print(f"\n[tool: {chunk.get('name')}]\n", end="", flush=True)  # other UI events are for the dashboard
         else:

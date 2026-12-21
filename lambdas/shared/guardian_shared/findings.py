@@ -16,6 +16,24 @@ FINDING_TYPES = (
     "honeypot_attacker",
 )
 
+# Plain-language title per type, shown in the dashboard; `type` stays the machine key.
+FINDING_TITLES = {
+    "sg_open_ssh": "SSH Open to the Internet",
+    "sg_open_rdp": "Remote Desktop Open to the Internet",
+    "s3_public": "Public S3 Bucket",
+    "root_no_mfa": "Root User Vulnerability",
+    "old_access_key": "Old Access Key",
+    "ec2_idle": "Idle Server",
+    "ebs_unattached": "Unused Disk",
+    "eip_unused": "Unused Public IP",
+    "honeypot_attacker": "Honeypot Attacker",
+}
+
+
+def finding_title(finding_type: str) -> str:
+    return FINDING_TITLES.get(finding_type) or finding_type.replace("_", " ").title()
+
+
 # Ordered from most to least urgent: also the sort order of the dashboard.
 SEVERITIES = ("critical", "high", "medium", "low", "cost")
 ACTIONS = ("fix", "block", "manual")
@@ -63,6 +81,7 @@ def make_finding(
         "finding_id": finding_id(finding_type, resource),
         "source": source,
         "type": finding_type,
+        "title": finding_title(finding_type),
         "resource": resource,
         "resource_name": resource_name,
         "severity": severity,

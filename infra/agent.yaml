@@ -38,6 +38,7 @@ Resources:
   # AgentToolsFunction
   # Lambda tools for the agent, reached through the Gateway (MCP).
   # Read-only, except propose_fix: a pending row in PendingActions + finding -> pending.
+  # propose_fix also reads the live security group (Describe only) to build the plan.
   # ---------------------------------------------------------------------------
   AgentToolsFunction:
     Type: AWS::Serverless::Function
@@ -77,7 +78,7 @@ Resources:
               Resource: '*'  # GetCommandInvocation does not support resource-level permissions
             - Sid: DescribeAuditedInstance
               Effect: Allow
-              Action: [ec2:DescribeInstances, ssm:DescribeInstanceInformation]
+              Action: [ec2:DescribeInstances, ssm:DescribeInstanceInformation, ec2:DescribeSecurityGroups, ec2:DescribeSecurityGroupRules]
               Resource: '*'  # Describe actions do not support resource-level permissions
 
   # ---------------------------------------------------------------------------
@@ -191,8 +192,9 @@ Resources:
                           Leave out to check every installed package.
                 - Name: propose_fix
                   Description: >-
-                    Propose fixing or blocking an open finding. Only creates a pending proposal; a
-                    human must approve it in the dashboard before anything changes in AWS.
+                    Propose closing SSH open to the internet (sg_open_ssh). Checks the live security
+                    group first and returns the exact steps; nothing changes in AWS until the user
+                    presses Approve in the chat. Other finding types return an error: explain them.
                   InputSchema:
                     Type: object
                     Properties:

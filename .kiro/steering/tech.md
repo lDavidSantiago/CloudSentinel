@@ -19,7 +19,7 @@ inclusion: always
   - Model IDs **always** come from environment variables.
 - **Honeypot:** EC2 with Cowrie in Docker; the JSON logs go to the CloudWatch log group `honeypot-cowrie`.
 - **Server access for the agent:** SSM Run Command, **only** with the `Guardian-ReadOnlyChecks` document.
-- **Scheduling:** EventBridge Scheduler runs `collector` every 2 minutes.
+- **Scheduling:** an EventBridge rule runs `collector` every 2 minutes (not EventBridge Scheduler: AWS Academy labs deny it).
 - **Frontend:** React + Vite + Tailwind + shadcn/ui with AI Elements (chat, tool and reasoning traces) in `frontend/`. `npm run build` outputs static files in `frontend/dist`, hosted on Amplify Hosting. URLs and the secret come from `VITE_*` variables (see `frontend/.env.example`); never render attacker data as HTML.
 - **Tests:** pytest, with `moto` to mock AWS when needed.
 
@@ -29,6 +29,7 @@ inclusion: always
   "finding_id": "sg_open_ssh#sg-0abc123",
   "source": "scan | honeypot",
   "type": "sg_open_ssh",
+  "title": "SSH Open to the Internet",
   "resource": "sg-0abc123",
   "severity": "critical | high | medium | low | cost",
   "monthly_cost": null,
